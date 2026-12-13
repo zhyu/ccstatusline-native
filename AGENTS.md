@@ -252,8 +252,14 @@ mutate GitHub release state. Its checks job must succeed before any archive is
 built. Archives include the binary, `README.md`, `LICENSE`, and
 `THIRD_PARTY_NOTICES.md`.
 
-The Homebrew formula tracks the `nightly` release produced from `main`. A
-workflow in `zhyu/homebrew-tap` owns formula generation and verifies the public
-archive against its published SHA-256 before committing. Keep this repository
+The Homebrew formula is built from the `nightly` release produced from `main`,
+but it does not follow it automatically. The `update-ccstatusline-native`
+workflow in `zhyu/homebrew-tap` owns formula generation, runs only when
+dispatched by hand (scheduled runs were dropped because transient failures
+sent mail, and this repository changes rarely), and verifies the public
+archive against its published SHA-256 before committing. It skips, while
+still reporting success, a nightly published less than two minutes earlier,
+so dispatch it once the release run has finished and that window has passed,
+then confirm the tap gained an `Update ccstatusline-native` commit. Keep this repository
 free of cross-repository credentials; changes to artifact names or layout must
 be coordinated with the tap-owned updater.

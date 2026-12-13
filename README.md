@@ -11,7 +11,8 @@ settings are never silently approximated.
 
 ## Install
 
-The Homebrew formula follows the latest successful build from `main`:
+The Homebrew formula is updated by hand from the latest successful build of
+`main`:
 
 ```sh
 brew install zhyu/tap/ccstatusline-native
@@ -379,7 +380,8 @@ Silicon macOS and x86-64 Linux archives.
 - Every successful `main` build replaces the GitHub `nightly` prerelease.
 - Publishing a GitHub release builds the same archive from the release tag and
   attaches it to that release.
-- A scheduled workflow owned by `zhyu/homebrew-tap` reads the public nightly,
+- A manually dispatched workflow owned by `zhyu/homebrew-tap` reads the
+  public nightly (skipping one published under two minutes earlier),
   verifies its checksum, and updates `Formula/ccstatusline-native.rb` using the
   tap repository's own `GITHUB_TOKEN`. No cross-repository credential is stored
   here.
