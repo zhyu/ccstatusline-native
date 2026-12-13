@@ -106,7 +106,10 @@ so keep render-time `NeedsFallback` paths for these layouts rare.
 `context-bar` is the second deliberate divergence: with a positive payload
 `used_percentage` and `total_input_tokens` and no window override, it
 measures against the auto-compact window recovered from that percentage
-(see README) instead of the full window. Fixtures whose percentage implies the
+(see README) instead of the full window. Configured windows
+(`src/autocompact.rs`) are only candidates checked against the payload, so
+keep that module in step with Claude Code's documented precedence, not
+ccstatusline's. Fixtures whose percentage implies the
 full window still match the oracle byte for byte.
 
 The native renderer is the production path; the reference fallback exists so

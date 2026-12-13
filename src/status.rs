@@ -73,6 +73,18 @@ impl StatusInput {
         &self.root
     }
 
+    /// `model.id`, when the model is given as an object.
+    pub fn model_id(&self) -> Option<&str> {
+        self.nested_str(&["model", "id"])
+    }
+
+    /// The project root Claude Code reads project settings from.
+    pub fn project_dir(&self) -> Option<&str> {
+        self.nested_str(&["workspace", "project_dir"])
+            .filter(|dir| !dir.is_empty())
+            .or_else(|| self.git_cwd())
+    }
+
     /// Returns only the top-level `cwd`, as required by the cwd widget.
     pub fn cwd(&self) -> Option<&str> {
         self.root.get("cwd").and_then(Value::as_str)

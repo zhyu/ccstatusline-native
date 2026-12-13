@@ -1,5 +1,6 @@
 mod ansi;
 mod app;
+mod autocompact;
 mod config;
 mod context;
 mod effort;

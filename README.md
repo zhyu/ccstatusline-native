@@ -174,9 +174,19 @@ full window when auto-compact is off), so whenever the payload has a positive
 `CCSTATUSLINE_CONTEXT_WINDOW_SIZE` override is set, the bar shows the tokens
 against that auto-compact window, as in `363k/400k (91%)` instead of
 `363k/1.0M (36%)`. The payload carries no window size and reports the
-percentage as a whole number, so the window is recovered as the roundest size
-consistent with it (the full window first, then multiples of 100k, 50k, 10k,
-5k, 1k), capped at the full window. Claude Code compacts a little before the
+percentage as a whole number, which only bounds the window. Within those
+bounds the first match wins among Claude Code's own configuration, in its
+precedence order: `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then each settings file
+(managed, project `settings.local.json`, project `settings.json`, then
+`$CLAUDE_CONFIG_DIR` or `~/.claude` `settings.json`), with a
+`modelSettings["<model id>"].autoCompactWindow` entry (where `/autocompact`
+saves) ahead of the top-level `autoCompactWindow` in the same file, then the
+400k `auto` default. Next comes the full window, then the roundest size in the
+bounds (multiples of 100k, 50k, 10k, 5k, 1k), all capped at the full window.
+A setting the payload disagrees with, such as one overridden by
+`--autocompact` or changed mid-session, is skipped. The files are read fresh on
+each render, only when the bar has a percentage to check; that costs
+microseconds, so nothing is cached. Claude Code compacts a little before the
 window (about 367k of 400k), so the bar reads about 92% when compaction runs.
 Early payloads without a percentage keep the reference's full-window view.
 

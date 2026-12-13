@@ -16,6 +16,7 @@ static MODEL_SUFFIX: LazyLock<Regex> =
 pub struct WidgetState {
     pub git: GitResolver,
     totals: Option<TranscriptTotals>,
+    auto_compact: Option<Vec<f64>>,
     now_ms: f64,
 }
 
@@ -24,8 +25,18 @@ impl WidgetState {
         Self {
             git,
             totals: None,
+            auto_compact: None,
             now_ms,
         }
+    }
+
+    /// Claude Code's configured auto-compact windows, read once per render.
+    fn auto_compact_windows(&mut self, status: &StatusInput) -> Vec<f64> {
+        self.auto_compact
+            .get_or_insert_with(|| {
+                crate::autocompact::configured_windows(status.model_id(), status.project_dir())
+            })
+            .clone()
     }
 
     /// ccstatusline's transcript analysis, scanned once per render. `None`
@@ -56,7 +67,9 @@ pub fn render(
     let git = &mut state.git;
     match item.kind.as_str() {
         "vim-mode" => render_vim_mode(item, status),
-        "context-bar" => render_context_bar(item, status),
+        "context-bar" => {
+            render_context_bar(item, status, &mut || state.auto_compact_windows(status))
+        }
         "model" => Ok(render_model(item, status)),
         "thinking-effort" => Ok(Some(render_thinking_effort(item, status))),
         "current-working-dir" => render_cwd(item, status),
@@ -130,6 +143,7 @@ fn render_vim_mode(item: &WidgetItem, status: &StatusInput) -> Result<Option<Str
 fn render_context_bar(
     item: &WidgetItem,
     status: &StatusInput,
+    configured: &mut dyn FnMut() -> Vec<f64>,
 ) -> Result<Option<String>, RenderError> {
     let metrics = status.context_window_metrics();
     let transcript_path = status
@@ -155,7 +169,7 @@ fn render_context_bar(
     // Code reports through used_percentage, unless the window is overridden.
     let (used, total) = match window_override
         .is_none()
-        .then(|| auto_compact_window(status, metrics.total_input_tokens, full_window))
+        .then(|| auto_compact_window(status, metrics.total_input_tokens, full_window, configured))
         .flatten()
     {
         Some((tokens, window)) => (Some(tokens), window),
@@ -395,16 +409,18 @@ fn render_cwd(item: &WidgetItem, status: &StatusInput) -> Result<Option<String>,
 /// The auto-compact window behind Claude Code's `used_percentage`, which
 /// since v2.1.336 is `total_input_tokens` as a percentage of that window (or
 /// of the full window when auto-compact is off). The payload carries no
-/// window size, and the percentage arrives as a whole number, so the window
-/// is recovered from it: with a whole percentage the true value lies in
-/// [p - 0.5, p + 1) whether Claude Code rounds or floors, and the window is
-/// the roundest size in the matching range, preferring the full window.
-/// Returns the token count and the window, or `None` when the payload gives
-/// nothing to derive from.
+/// window size and reports a whole percentage, so the payload only bounds the
+/// window: with a whole percentage the true value lies in [p - 0.5, p + 1)
+/// whether Claude Code rounds or floors. The first configured candidate
+/// inside those bounds wins (see `autocompact`), then the full window, then
+/// the roundest size inside them. Candidates are read only once the payload
+/// gives something to check them against. Returns the token count and the
+/// window, or `None` when the payload gives nothing to derive from.
 fn auto_compact_window(
     status: &StatusInput,
     total_input_tokens: Option<f64>,
     full_window: f64,
+    configured: &mut dyn FnMut() -> Vec<f64>,
 ) -> Option<(f64, f64)> {
     let percentage = status
         .reported_context_used_percentage()
@@ -414,26 +430,37 @@ fn auto_compact_window(
         return None;
     }
     let estimate = tokens * 100.0 / percentage;
-    let window = if percentage.fract() != 0.0 {
-        estimate.round()
+    let (above, below) = if percentage.fract() == 0.0 {
+        (1.0, 0.5)
     } else {
-        let low = tokens * 100.0 / (percentage + 1.0);
-        let high = tokens * 100.0 / (percentage - 0.5);
-        if (low..=high).contains(&full_window) {
-            full_window
-        } else {
-            [100_000.0, 50_000.0, 10_000.0, 5_000.0, 1_000.0]
-                .into_iter()
-                .find_map(|step: f64| {
-                    let first = (low / step).ceil() as i64;
-                    let last = (high / step).floor() as i64;
-                    (first..=last)
-                        .map(|multiple| multiple as f64 * step)
-                        .min_by(|a, b| (a - estimate).abs().total_cmp(&(b - estimate).abs()))
-                })
-                .unwrap_or_else(|| estimate.round())
-        }
+        (0.05, 0.05)
     };
+    let low = tokens * 100.0 / (percentage + above);
+    let high = tokens * 100.0 / (percentage - below);
+    let fits = |window: &f64| (low..=high).contains(window);
+    let window = configured()
+        .into_iter()
+        .map(|window| window.min(full_window))
+        .chain(std::iter::once(full_window))
+        .find(fits)
+        .or_else(|| {
+            (percentage.fract() == 0.0)
+                .then(|| {
+                    [100_000.0, 50_000.0, 10_000.0, 5_000.0, 1_000.0]
+                        .into_iter()
+                        .find_map(|step: f64| {
+                            let first = (low / step).ceil() as i64;
+                            let last = (high / step).floor() as i64;
+                            (first..=last)
+                                .map(|multiple| multiple as f64 * step)
+                                .min_by(|a, b| {
+                                    (a - estimate).abs().total_cmp(&(b - estimate).abs())
+                                })
+                        })
+                })
+                .flatten()
+        })
+        .unwrap_or_else(|| estimate.round());
     Some((tokens, window.min(full_window)))
 }
 
@@ -731,9 +758,54 @@ mod tests {
         ));
     }
 
-    fn auto_window(tokens: f64, percentage: serde_json::Value, full: f64) -> Option<(f64, f64)> {
+    fn context_bar(item: &WidgetItem, status: &StatusInput) -> Result<Option<String>, RenderError> {
+        render_context_bar(item, status, &mut || vec![crate::autocompact::AUTO_WINDOW])
+    }
+
+    fn auto_window_with(
+        tokens: f64,
+        percentage: serde_json::Value,
+        full: f64,
+        configured: Vec<f64>,
+    ) -> Option<(f64, f64)> {
         let payload = status(json!({ "context_window": { "used_percentage": percentage } }));
-        auto_compact_window(&payload, Some(tokens), full).map(|(_, window)| (tokens, window))
+        auto_compact_window(&payload, Some(tokens), full, &mut || configured.clone())
+    }
+
+    fn auto_window(tokens: f64, percentage: serde_json::Value, full: f64) -> Option<(f64, f64)> {
+        auto_window_with(tokens, percentage, full, Vec::new())
+    }
+
+    #[test]
+    fn configured_windows_win_only_when_the_payload_agrees() {
+        // 36,000 of a configured 450k is 8%: the round-number guess alone
+        // would pick 400k.
+        assert_eq!(auto_window(36_000.0, json!(8), 1e6).unwrap().1, 400_000.0);
+        assert_eq!(
+            auto_window_with(36_000.0, json!(8), 1e6, vec![450_000.0, 400_000.0])
+                .unwrap()
+                .1,
+            450_000.0
+        );
+        // A stale setting (300k) disagrees with the payload and is skipped.
+        assert_eq!(
+            auto_window_with(36_000.0, json!(8), 1e6, vec![300_000.0, 400_000.0])
+                .unwrap()
+                .1,
+            400_000.0
+        );
+        // Settings are not read when the payload has no percentage.
+        let payload = status(json!({ "context_window": {} }));
+        let mut read = false;
+        let mut configured = || {
+            read = true;
+            Vec::new()
+        };
+        assert_eq!(
+            auto_compact_window(&payload, Some(1.0), 1e6, &mut configured),
+            None
+        );
+        assert!(!read);
     }
 
     #[test]
@@ -764,7 +836,10 @@ mod tests {
         assert_eq!(auto_window(33_644.0, json!(0), 1e6), None);
         assert_eq!(auto_window(33_644.0, serde_json::Value::Null, 1e6), None);
         let payload = status(json!({ "context_window": { "used_percentage": 8 } }));
-        assert_eq!(auto_compact_window(&payload, Some(0.0), 1e6), None);
+        assert_eq!(
+            auto_compact_window(&payload, Some(0.0), 1e6, &mut Vec::new),
+            None
+        );
     }
 
     #[test]
@@ -782,7 +857,7 @@ mod tests {
                 }
             }
         }));
-        let output = render_context_bar(&item("context-bar"), &payload)
+        let output = context_bar(&item("context-bar"), &payload)
             .unwrap()
             .unwrap();
         assert_eq!(output, "Context: [███████████████░] 363k/400k (91%)");
@@ -790,7 +865,7 @@ mod tests {
 
     #[test]
     fn context_excludes_output_and_uses_medium_bar() {
-        let output = render_context_bar(
+        let output = context_bar(
             &item("context-bar"),
             &status(json!({
                 "context_window": {
@@ -829,7 +904,7 @@ mod tests {
             })
         )
         .unwrap();
-        let output = render_context_bar(
+        let output = context_bar(
             &item("context-bar"),
             &status(json!({
                 "transcript_path": transcript.path(),
@@ -850,7 +925,7 @@ mod tests {
     #[test]
     fn transcript_metrics_enable_model_window_fallback() {
         let directory = tempfile::tempdir().unwrap();
-        let output = render_context_bar(
+        let output = context_bar(
             &item("context-bar"),
             &status(json!({
                 "transcript_path": directory.path().join("missing.jsonl"),
@@ -862,11 +937,11 @@ mod tests {
         assert_eq!(output, "Context: [░░░░░░░░░░░░░░░░] 0/1.0M (0%)");
 
         assert_eq!(
-            render_context_bar(&item("context-bar"), &status(json!({}))).unwrap(),
+            context_bar(&item("context-bar"), &status(json!({}))).unwrap(),
             None
         );
         assert_eq!(
-            render_context_bar(
+            context_bar(
                 &item("context-bar"),
                 &status(json!({ "transcript_path": "" }))
             )
@@ -885,7 +960,7 @@ mod tests {
         )
         .unwrap();
 
-        let output = render_context_bar(
+        let output = context_bar(
             &item("context-bar"),
             &status(json!({
                 "transcript_path": incompatible,
