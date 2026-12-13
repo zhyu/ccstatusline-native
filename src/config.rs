@@ -873,12 +873,12 @@ fn validate_widget(
                 if key != "display"
                     || !matches!(
                         value.as_str(),
-                        "progress-short" | "progress" | "slider" | "slider-only"
+                        "progress-short" | "progress" | "slider" | "slider-only" | "line"
                     )
                 {
                     issues.push(issue(
                         format!("{base}/metadata/{key}"),
-                        "only progress, progress-short, slider and slider-only context displays are implemented",
+                        "only progress, progress-short, slider, slider-only and line context displays are implemented",
                         Some(Value::from(value.clone())),
                     ));
                 }
@@ -899,7 +899,10 @@ fn validate_widget(
         }),
         "session-usage" | "weekly-usage" => {
             validate_metadata(item, &base, issues, |key, value| match key {
-                "display" => matches!(value, "slider" | "slider-only"),
+                "display" => matches!(
+                    value,
+                    "progress" | "progress-short" | "line" | "slider" | "slider-only"
+                ),
                 "cursor" | "invert" => is_flag(value),
                 "label" => true,
                 _ => false,
@@ -1021,7 +1024,7 @@ mod tests {
             (
                 "/lines/1/0/metadata",
                 "display",
-                Value::from("progress"),
+                Value::from("time"),
                 "/lines/1/0/metadata/display",
             ),
             (

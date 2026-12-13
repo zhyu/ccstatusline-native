@@ -202,15 +202,10 @@ fn render_context_bar(
     let display = match item.metadata.get("display").map(String::as_str) {
         Some("slider") => format!("{} {numbers}", slider_bar(percent, None)),
         Some("slider-only") => slider_bar(percent, None),
-        mode => {
-            let width = if mode == Some("progress") { 32 } else { 16 };
-            let filled = js_round(percent / 100.0 * width as f64).clamp(0.0, width as f64) as usize;
-            format!(
-                "[{}{}] {numbers}",
-                "█".repeat(filled),
-                "░".repeat(width - filled)
-            )
-        }
+        mode => format!(
+            "{} {numbers}",
+            progress_bar(mode.unwrap_or("progress-short"), percent, None)
+        ),
     };
     Ok(Some(labeled(item, "Context: ", &display)))
 }
@@ -230,22 +225,48 @@ fn labeled(item: &WidgetItem, default_label: &str, value: &str) -> String {
 
 /// ccstatusline makeSliderBar at its default width of ten cells.
 fn slider_bar(percent: f64, cursor_percent: Option<f64>) -> String {
-    const WIDTH: usize = 10;
-    let filled = js_round(percent.clamp(0.0, 100.0) / 100.0 * WIDTH as f64) as usize;
+    glyph_bar(percent, 10, '\u{2593}', '\u{2591}', cursor_percent)
+}
+
+/// ccstatusline's progress bars (makeProgressBar and makeSliderBar): Math.round
+/// filled cells, and a `│` cursor at the floored position, kept inside the bar.
+fn glyph_bar(
+    percent: f64,
+    width: usize,
+    filled_glyph: char,
+    empty_glyph: char,
+    cursor_percent: Option<f64>,
+) -> String {
+    let filled = js_round(percent.clamp(0.0, 100.0) / 100.0 * width as f64) as usize;
     let cursor = cursor_percent.map(|cursor| {
-        ((cursor.clamp(0.0, 100.0) / 100.0 * WIDTH as f64).floor() as usize).min(WIDTH - 1)
+        ((cursor.clamp(0.0, 100.0) / 100.0 * width as f64).floor() as usize).min(width - 1)
     });
-    (0..WIDTH)
+    (0..width)
         .map(|index| {
             if Some(index) == cursor {
                 '\u{2502}'
             } else if index < filled {
-                '\u{2593}'
+                filled_glyph
             } else {
-                '\u{2591}'
+                empty_glyph
             }
         })
         .collect()
+}
+
+/// ccstatusline renderUsageProgressBar and the context bar's block modes:
+/// `progress` is 32 cells, `progress-short` and `line` 16; block modes are
+/// bracketed, the thin line is not.
+fn progress_bar(mode: &str, percent: f64, cursor_percent: Option<f64>) -> String {
+    let width = if mode == "progress" { 32 } else { 16 };
+    if mode == "line" {
+        glyph_bar(percent, width, '\u{2501}', '\u{2500}', cursor_percent)
+    } else {
+        format!(
+            "[{}]",
+            glyph_bar(percent, width, '\u{2588}', '\u{2591}', cursor_percent)
+        )
+    }
 }
 
 fn render_session_cost(
@@ -352,6 +373,9 @@ fn render_usage(
     let display = match item.metadata.get("display").map(String::as_str) {
         Some("slider") => format!("{} {percent_text}", slider_bar(rendered, cursor())),
         Some("slider-only") => slider_bar(rendered, cursor()),
+        Some(mode @ ("progress" | "progress-short" | "line")) => {
+            format!("{} {percent_text}", progress_bar(mode, rendered, cursor()))
+        }
         _ => percent_text,
     };
     Some(labeled(item, kind.label(), &display))
@@ -665,6 +689,23 @@ mod tests {
         assert!(fish_style_path("/Users/me/\u{1f600}dir/x", home).is_err());
         assert!(fish_style_path("C:\\Users\\me", home).is_err());
         assert!(fish_style_path("/x/y/z", None).is_err());
+    }
+
+    #[test]
+    fn progress_and_line_bars_match_the_reference_glyphs() {
+        assert_eq!(
+            progress_bar("line", 25.0, Some(50.0)),
+            "\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2502}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}"
+        );
+        assert_eq!(
+            progress_bar("progress-short", 50.0, None),
+            format!("[{}{}]", "\u{2588}".repeat(8), "\u{2591}".repeat(8))
+        );
+        assert_eq!(
+            progress_bar("progress", 100.0, Some(100.0)).chars().count(),
+            34
+        );
+        assert!(progress_bar("progress", 100.0, Some(100.0)).ends_with("\u{2502}]"));
     }
 
     #[test]

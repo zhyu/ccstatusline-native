@@ -126,7 +126,7 @@ These widgets are implemented:
 | `type` | Implemented behavior and widget-specific options |
 | --- | --- |
 | `vim-mode` | Vim mode from Claude's status input; `metadata.format` values `icon-dash-letter`, `icon-letter`, `icon`, `letter`, and `word`; `metadata.nerdFont` values `true` and `false` |
-| `context-bar` | `metadata.display` values `progress-short`, `progress`, `slider`, and `slider-only`, including live or transcript-derived context length, model-window fallback, token formatting, and the bar |
+| `context-bar` | `metadata.display` values `progress-short`, `progress`, `line`, `slider`, and `slider-only`, including live or transcript-derived context length, model-window fallback, token formatting, and the bar |
 | `flex-separator` | Full-width spacing and multiple-flex distribution |
 | `model` | Model display name and `rawValue` behavior |
 | `thinking-effort` | Live status value with transcript/settings/default resolution and `rawValue` behavior |
@@ -135,7 +135,7 @@ These widgets are implemented:
 | `session-cost` | `cost.total_cost_usd` as `$0.00`, with `rawValue` behavior; a negative cost delegates |
 | `cache-hit-rate` | Turn scope from `context_window.current_usage`, or `metadata.cacheScopeSession: "true"` for cumulative transcript totals; `n/a` and `0.0%` states; `metadata.label` |
 | `compaction-counter` | The default `↻ N` count of main-chain compaction boundaries; `metadata.showTriggers` and `metadata.showReclaimed` only as `"false"` |
-| `session-usage`, `weekly-usage` | Payload-only usage percent (see below); `metadata.display` absent, `slider`, or `slider-only`; `metadata.cursor`, `metadata.invert`, and `metadata.label` |
+| `session-usage`, `weekly-usage` | Payload-only usage percent (see below); `metadata.display` absent, `progress`, `progress-short`, `line`, `slider`, or `slider-only`; `metadata.cursor`, `metadata.invert`, and `metadata.label` |
 | `custom-command` | Only the intrinsic `commandPath: "ccstatusline-native --git-summary"`; `timeout` may be absent or `1000`, and `preserveColors` may be absent or `false` |
 
 `session-usage` and `weekly-usage` deliberately differ from the reference:
