@@ -3,6 +3,7 @@
 use crate::status::StatusInput;
 use regex::Regex;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -163,6 +164,127 @@ pub fn transcript_context_length(path: &Path) -> Result<f64, ContextError> {
         (_, value) => value.map(|candidate| candidate.context_length),
     };
     Ok(selected.unwrap_or(0.0))
+}
+
+/// Cumulative transcript totals: ccstatusline 2.2.34 tokenMetrics (input and
+/// cache halves) plus the compaction counter's count.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TranscriptTotals {
+    pub input: f64,
+    pub cache_read: f64,
+    pub cache_creation: f64,
+    pub compactions: u64,
+}
+
+#[derive(Debug, Clone)]
+struct UsageEntry {
+    input: f64,
+    output: f64,
+    read: f64,
+    creation: f64,
+    message_id: Option<String>,
+    unfinished: bool,
+}
+
+#[derive(Default)]
+struct Accumulator {
+    totals: TranscriptTotals,
+    output_by_message: HashMap<String, f64>,
+}
+
+impl Accumulator {
+    /// ccstatusline accumulateCumulativeTokenEntry: a repeated message id adds
+    /// only output growth; input and cache halves count once.
+    fn add(&mut self, entry: &UsageEntry) {
+        if let Some(id) = &entry.message_id {
+            if let Some(previous) = self.output_by_message.get(id).copied() {
+                if entry.output > previous {
+                    self.output_by_message.insert(id.clone(), entry.output);
+                }
+                return;
+            }
+            self.output_by_message.insert(id.clone(), entry.output);
+        }
+        self.totals.input += entry.input;
+        self.totals.cache_read += entry.read;
+        self.totals.cache_creation += entry.creation;
+    }
+}
+
+/// Reproduce ccstatusline's cumulative transcript token totals and
+/// compaction count. A missing or unreadable transcript yields zeros, as in
+/// the reference; structurally incompatible token counts delegate.
+pub fn transcript_totals(path: &Path) -> Result<TranscriptTotals, ContextError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(TranscriptTotals::default()),
+    };
+    let transcript = String::from_utf8_lossy(&bytes);
+    let transcript = transcript.strip_prefix('\u{feff}').unwrap_or(&transcript);
+    // Only rows naming `usage` or `compact_boundary` affect the totals; a
+    // line spelling either only through a JSON escape still gets parsed.
+    let rows = transcript
+        .lines()
+        .filter(|line| {
+            line.contains("usage") || line.contains("compact_boundary") || line.contains("\\u")
+        })
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+
+    let mut accumulator = Accumulator::default();
+    let mut compactions = 0;
+    let mut has_stop_reason_field = false;
+    let mut last_entry: Option<UsageEntry> = None;
+    for row in rows {
+        let row = &row;
+        if is_compact_boundary(row) {
+            compactions += 1;
+        }
+        let Some(message) = row.get("message").and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(usage) = message
+            .get("usage")
+            .filter(|usage| javascript_truthy(usage))
+        else {
+            continue;
+        };
+        let count = |key: &'static str| match usage {
+            Value::Object(usage) => usage_number_or_zero(usage, key),
+            // A truthy non-object has no token fields: every count is zero.
+            _ => Ok(0.0),
+        };
+        let entry = UsageEntry {
+            input: count("input_tokens")?,
+            output: count("output_tokens")?,
+            read: count("cache_read_input_tokens")?,
+            creation: count("cache_creation_input_tokens")?,
+            message_id: message
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+            unfinished: message.get("stop_reason") == Some(&Value::Null),
+        };
+        // The first row that declares stop_reason restarts the totals; from
+        // then on only finished rows count.
+        if message.contains_key("stop_reason") && !has_stop_reason_field {
+            has_stop_reason_field = true;
+            accumulator = Accumulator::default();
+        }
+        if !has_stop_reason_field || message.get("stop_reason").is_some_and(javascript_truthy) {
+            accumulator.add(&entry);
+        }
+        last_entry = Some(entry);
+    }
+    if has_stop_reason_field {
+        if let Some(entry) = last_entry.filter(|entry| entry.unfinished) {
+            accumulator.add(&entry);
+        }
+    }
+    Ok(TranscriptTotals {
+        compactions,
+        ..accumulator.totals
+    })
 }
 
 /// `{type: "system", subtype: "compact_boundary"}` on the main chain.
@@ -392,6 +514,28 @@ fn parse_context_window_size(identifier: &str) -> Option<f64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn transcript_totals_count_messages_once_and_finished_rows_only() {
+        let path = format!(
+            "{}/tests/fixtures/usage-transcript.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let totals = transcript_totals(Path::new(&path)).unwrap();
+        assert_eq!(
+            totals,
+            TranscriptTotals {
+                input: 1260.0,
+                cache_read: 108_000.0,
+                cache_creation: 5_200.0,
+                compactions: 2,
+            }
+        );
+        assert_eq!(
+            transcript_totals(Path::new("/nonexistent/transcript.jsonl")).unwrap(),
+            TranscriptTotals::default()
+        );
+    }
 
     #[test]
     fn context_window_override_matches_reference_parsing() {

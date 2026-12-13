@@ -43,6 +43,10 @@ pub struct Settings {
     #[serde(default)]
     #[allow(dead_code)]
     pub compact_threshold: Option<Value>,
+    // Written by the TUI's export and ignored on load.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub exported_by: Option<Value>,
     #[serde(default = "default_color_level")]
     pub color_level: u8,
     #[allow(dead_code)] // Used only by the non-Powerline renderer.
@@ -598,6 +602,28 @@ fn valid_installation(value: &Value) -> bool {
     }
 }
 
+/// A metadata flag, which ccstatusline reads as enabled only when it is "true".
+fn is_flag(value: &str) -> bool {
+    matches!(value, "true" | "false")
+}
+
+fn validate_metadata(
+    item: &WidgetItem,
+    base: &str,
+    issues: &mut Vec<SupportIssue>,
+    supported: impl Fn(&str, &str) -> bool,
+) {
+    for (key, value) in &item.metadata {
+        if !supported(key, value) {
+            issues.push(issue(
+                format!("{base}/metadata/{key}"),
+                "unsupported metadata for this widget",
+                Some(Value::from(value.clone())),
+            ));
+        }
+    }
+}
+
 fn validate_widget(
     item: &WidgetItem,
     line_index: usize,
@@ -614,6 +640,11 @@ fn validate_widget(
         "current-working-dir",
         "git-branch",
         "custom-command",
+        "session-cost",
+        "cache-hit-rate",
+        "compaction-counter",
+        "session-usage",
+        "weekly-usage",
     ];
     if !SUPPORTED.contains(&item.kind.as_str()) {
         issues.push(issue(
@@ -642,14 +673,10 @@ fn validate_widget(
             item.dim.clone(),
         ));
     }
-    if item
-        .merge
-        .as_ref()
-        .is_some_and(|value| value != &Value::Bool(false))
-    {
+    if item.merge.as_ref().is_some_and(|value| !value.is_boolean()) {
         issues.push(issue(
             format!("{base}/merge"),
-            "widget merging is not implemented",
+            "only boolean widget merging is implemented",
             item.merge.clone(),
         ));
     }
@@ -754,6 +781,13 @@ fn validate_widget(
             item.raw_value.map(Value::Bool),
         ));
     }
+    if item.kind == "compaction-counter" && item.raw_value == Some(true) {
+        issues.push(issue(
+            format!("{base}/rawValue"),
+            "rawValue is not implemented for the compaction counter",
+            Some(Value::Bool(true)),
+        ));
+    }
     if item.kind == "custom-command" && item.raw_value.is_some() {
         issues.push(issue(
             format!("{base}/rawValue"),
@@ -784,14 +818,40 @@ fn validate_widget(
         }
         "context-bar" => {
             for (key, value) in &item.metadata {
-                if key != "display" || !matches!(value.as_str(), "progress-short" | "progress") {
+                if key != "display"
+                    || !matches!(
+                        value.as_str(),
+                        "progress-short" | "progress" | "slider" | "slider-only"
+                    )
+                {
                     issues.push(issue(
                         format!("{base}/metadata/{key}"),
-                        "only progress-short and progress context displays are implemented",
+                        "only progress, progress-short, slider and slider-only context displays are implemented",
                         Some(Value::from(value.clone())),
                     ));
                 }
             }
+        }
+        "current-working-dir" => validate_metadata(item, &base, issues, |key, value| {
+            key == "fishStyle" && is_flag(value)
+        }),
+        "cache-hit-rate" => validate_metadata(item, &base, issues, |key, value| match key {
+            "cacheScopeSession" => is_flag(value),
+            "label" => true,
+            _ => false,
+        }),
+        // Only the default composite count without the trigger split or the
+        // reclaimed-token suffix.
+        "compaction-counter" => validate_metadata(item, &base, issues, |key, value| {
+            matches!(key, "showTriggers" | "showReclaimed") && value == "false"
+        }),
+        "session-usage" | "weekly-usage" => {
+            validate_metadata(item, &base, issues, |key, value| match key {
+                "display" => matches!(value, "slider" | "slider-only"),
+                "cursor" | "invert" => is_flag(value),
+                "label" => true,
+                _ => false,
+            })
         }
         // ccstatusline 2.2.30 reads only the `no-git` entry of the hide-state
         // list for git-branch; other entries are inert. Other metadata keys
@@ -860,6 +920,72 @@ mod tests {
             sha256: format!("{:x}", Sha256::digest(bytes)),
             raw: serde_json::from_slice(bytes).unwrap(),
             settings: serde_json::from_slice(bytes).unwrap(),
+        }
+    }
+
+    #[test]
+    fn usage_layout_fixture_is_supported() {
+        let report = support_report(&fixture_settings("settings-v4-usage.json"));
+        assert_eq!(report.issues, Vec::new());
+    }
+
+    #[test]
+    fn usage_layout_variants_outside_the_implemented_surface_delegate() {
+        let bytes = fs::read(format!(
+            "{}/tests/fixtures/settings-v4-usage.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let base: Value = serde_json::from_slice(&bytes).unwrap();
+        let cases: [(&str, &str, Value, &str); 6] = [
+            (
+                "/lines/0/0",
+                "merge",
+                Value::from("no-padding"),
+                "/lines/0/0/merge",
+            ),
+            (
+                "/lines/1/0/metadata",
+                "display",
+                Value::from("progress"),
+                "/lines/1/0/metadata/display",
+            ),
+            (
+                "/lines/0/1/metadata",
+                "showTriggers",
+                Value::from("true"),
+                "/lines/0/1/metadata/showTriggers",
+            ),
+            (
+                "/lines/0/2/metadata",
+                "hide",
+                Value::from("empty"),
+                "/lines/0/2/metadata/hide",
+            ),
+            (
+                "/lines/2/0/metadata",
+                "segments",
+                Value::from("2"),
+                "/lines/2/0/metadata/segments",
+            ),
+            (
+                "/lines/1/1",
+                "type",
+                Value::from("fable-weekly-usage"),
+                "/lines/1/1/type",
+            ),
+        ];
+        for (pointer, key, value, expected) in cases {
+            let mut raw = base.clone();
+            raw.pointer_mut(pointer).unwrap()[key] = value;
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            let report = support_report(&load_from_bytes(&bytes, "variant.json"));
+            assert!(!report.supported, "{expected} should delegate");
+            assert!(
+                report.issues.iter().any(|issue| issue.path == expected),
+                "{expected} not reported: {:?}",
+                report.issues
+            );
         }
     }
 
@@ -1074,11 +1200,11 @@ mod tests {
     #[test]
     fn reports_every_unsupported_widget() {
         let mut config = current_settings();
-        config.settings.lines[0][0].kind = "session-cost".into();
+        config.settings.lines[0][0].kind = "fable-weekly-usage".into();
         config.settings.lines[1][1].kind = "custom-command".into();
         let report = support_report(&config);
         assert_eq!(report.issues.len(), 2);
-        assert!(report.markdown().contains("session-cost"));
+        assert!(report.markdown().contains("fable-weekly-usage"));
         assert!(report.markdown().contains("/lines/1/1/commandPath"));
     }
 

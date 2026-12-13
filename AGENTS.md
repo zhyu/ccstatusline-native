@@ -50,6 +50,8 @@ implementation. The initial widgets are:
 - `git-branch`
 - the exact `custom-command` intrinsic
   `ccstatusline-native --git-summary`
+- `session-cost`, `cache-hit-rate`, `compaction-counter`
+- `session-usage` and `weekly-usage`, payload-only (below)
 
 Support is option-specific. A widget name being present in the list does not
 make every field or metadata value valid. In particular, do not weaken checks
@@ -91,6 +93,19 @@ The 2.2.34 pin bump audited 2.2.31..2.2.34 against the supported surface:
 - New options stay unsupported: per-widget `metadata.label`, `context-bar`
   `display: "line"`, `thinking-effort` `brackets`/`levelColors`/`bracketColor`,
   and `git-branch` `fishStyle`.
+
+The usage widgets are the one deliberate divergence from the pinned oracle,
+chosen by the maintainer: the native renderer never calls Anthropic's usage
+API or reads credentials, so it renders `session-usage` and `weekly-usage`
+from the payload's `rate_limits` only, even where the reference would fetch
+(missing bucket, or a session idle for more than three minutes). Do not add
+widgets whose data comes only from that API, such as `fable-weekly-usage`,
+and do not delegate to the reference merely to refresh usage data. Any
+other delegation of such a configuration runs the reference, which may fetch,
+so keep render-time `NeedsFallback` paths for these layouts rare.
+Differential tests for them must run the reference with a scratch `HOME`,
+`CLAUDE_CONFIG_DIR`, and a failing `security` on `PATH`, so it can never use
+real credentials or write to the real `~/.cache/ccstatusline`.
 
 The Git-summary exception is deliberately narrow. `commandPath` must equal
 `ccstatusline-native --git-summary`; `timeout` may be absent or `1000`, and

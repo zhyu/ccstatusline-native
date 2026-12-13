@@ -1,4 +1,5 @@
 use crate::config::WidgetItem;
+use crate::context::TranscriptTotals;
 use crate::git::GitResolver;
 use crate::render::RenderError;
 use crate::status::StatusInput;
@@ -6,22 +7,70 @@ use regex::Regex;
 use std::env;
 use std::path::Path;
 use std::sync::LazyLock;
+use unicode_segmentation::UnicodeSegmentation;
 
 static MODEL_SUFFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s*\(.*\)$").expect("valid model suffix regex"));
 
+/// Per-render state shared by the widgets of one status line.
+pub struct WidgetState {
+    pub git: GitResolver,
+    totals: Option<TranscriptTotals>,
+    now_ms: f64,
+}
+
+impl WidgetState {
+    pub fn new(git: GitResolver, now_ms: f64) -> Self {
+        Self {
+            git,
+            totals: None,
+            now_ms,
+        }
+    }
+
+    /// ccstatusline's transcript analysis, scanned once per render. `None`
+    /// when the payload names no transcript, as the reference has no
+    /// analysis then.
+    fn transcript_totals(
+        &mut self,
+        status: &StatusInput,
+    ) -> Result<Option<TranscriptTotals>, RenderError> {
+        let Some(path) = status.transcript_path().filter(|path| !path.is_empty()) else {
+            return Ok(None);
+        };
+        if self.totals.is_none() {
+            self.totals = Some(
+                crate::context::transcript_totals(Path::new(path))
+                    .map_err(|error| RenderError::NeedsFallback(error.to_string()))?,
+            );
+        }
+        Ok(self.totals)
+    }
+}
+
 pub fn render(
     item: &WidgetItem,
     status: &StatusInput,
-    git: &mut GitResolver,
+    state: &mut WidgetState,
 ) -> Result<Option<String>, RenderError> {
+    let git = &mut state.git;
     match item.kind.as_str() {
         "vim-mode" => render_vim_mode(item, status),
         "context-bar" => render_context_bar(item, status),
         "model" => Ok(render_model(item, status)),
         "thinking-effort" => Ok(Some(render_thinking_effort(item, status))),
-        "current-working-dir" => Ok(render_cwd(item, status)),
+        "current-working-dir" => render_cwd(item, status),
         "git-branch" => Ok(Some(render_git_branch(item, status, git))),
+        "session-cost" => render_session_cost(item, status),
+        "cache-hit-rate" => render_cache_hit_rate(item, status, state),
+        "compaction-counter" => {
+            let count = state
+                .transcript_totals(status)?
+                .map_or(0, |totals| totals.compactions);
+            Ok(Some(format!("\u{21bb} {count}")))
+        }
+        "session-usage" => Ok(render_usage(item, status, UsageKind::Session, state.now_ms)),
+        "weekly-usage" => Ok(render_usage(item, status, UsageKind::Weekly, state.now_ms)),
         "custom-command"
             if item.command_path.as_deref() == Some(crate::git::GIT_SUMMARY_COMMAND) =>
         {
@@ -119,25 +168,188 @@ fn render_context_bar(
     }
 
     let percent = (used / total * 100.0).clamp(0.0, 100.0);
-    let width = if item.metadata.get("display").map(String::as_str) == Some("progress") {
-        32
-    } else {
-        16
-    };
-    let filled = js_round(percent / 100.0 * width as f64).clamp(0.0, width as f64) as usize;
-    let display = format!(
-        "[{}{}] {}/{} ({}%)",
-        "█".repeat(filled),
-        "░".repeat(width - filled),
+    let numbers = format!(
+        "{}/{} ({}%)",
         format_tokens(used, 0),
         format_tokens(total, 0),
-        js_round(percent) as i64
+        javascript_to_fixed(percent, 0)
     );
-    Ok(Some(if item.raw_value.unwrap_or(false) {
-        display
+    let display = match item.metadata.get("display").map(String::as_str) {
+        Some("slider") => format!("{} {numbers}", slider_bar(percent, None)),
+        Some("slider-only") => slider_bar(percent, None),
+        mode => {
+            let width = if mode == Some("progress") { 32 } else { 16 };
+            let filled = js_round(percent / 100.0 * width as f64).clamp(0.0, width as f64) as usize;
+            format!(
+                "[{}{}] {numbers}",
+                "█".repeat(filled),
+                "░".repeat(width - filled)
+            )
+        }
+    };
+    Ok(Some(labeled(item, "Context: ", &display)))
+}
+
+/// ccstatusline formatRawOrLabeledValue: the raw value, or the item's
+/// `metadata.label` override (empty means none) or default label before it.
+fn labeled(item: &WidgetItem, default_label: &str, value: &str) -> String {
+    if item.raw_value.unwrap_or(false) {
+        return value.to_string();
+    }
+    let label = item
+        .metadata
+        .get("label")
+        .map_or(default_label, String::as_str);
+    format!("{label}{value}")
+}
+
+/// ccstatusline makeSliderBar at its default width of ten cells.
+fn slider_bar(percent: f64, cursor_percent: Option<f64>) -> String {
+    const WIDTH: usize = 10;
+    let filled = js_round(percent.clamp(0.0, 100.0) / 100.0 * WIDTH as f64) as usize;
+    let cursor = cursor_percent.map(|cursor| {
+        ((cursor.clamp(0.0, 100.0) / 100.0 * WIDTH as f64).floor() as usize).min(WIDTH - 1)
+    });
+    (0..WIDTH)
+        .map(|index| {
+            if Some(index) == cursor {
+                '\u{2502}'
+            } else if index < filled {
+                '\u{2593}'
+            } else {
+                '\u{2591}'
+            }
+        })
+        .collect()
+}
+
+fn render_session_cost(
+    item: &WidgetItem,
+    status: &StatusInput,
+) -> Result<Option<String>, RenderError> {
+    let Some(cost) = status.total_cost_usd() else {
+        return Ok(None);
+    };
+    if cost < 0.0 {
+        return Err(RenderError::NeedsFallback(
+            "session-cost is negative".into(),
+        ));
+    }
+    Ok(Some(labeled(
+        item,
+        "Cost: ",
+        &format!("${}", javascript_to_fixed(cost, 2)),
+    )))
+}
+
+fn render_cache_hit_rate(
+    item: &WidgetItem,
+    status: &StatusInput,
+    state: &mut WidgetState,
+) -> Result<Option<String>, RenderError> {
+    // Session scope reads cumulative transcript totals; turn scope reads the
+    // live payload. Either is absent when its source is.
+    let tokens = if item.metadata.get("cacheScopeSession").map(String::as_str) == Some("true") {
+        state
+            .transcript_totals(status)?
+            .map(|totals| (totals.cache_read, totals.cache_creation))
     } else {
-        format!("Context: {display}")
-    }))
+        status
+            .turn_cache_tokens()
+            .map(|(read, creation, _)| (read, creation))
+    };
+    let value = match tokens {
+        None => "n/a".to_string(),
+        Some((read, creation)) if read + creation > 0.0 => {
+            format!(
+                "{}%",
+                javascript_to_fixed(read / (read + creation) * 100.0, 1)
+            )
+        }
+        Some(_) => "0.0%".to_string(),
+    };
+    Ok(Some(labeled(item, "Cache Hit: ", &value)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UsageKind {
+    Session,
+    Weekly,
+}
+
+impl UsageKind {
+    fn bucket(self) -> &'static str {
+        match self {
+            Self::Session => "five_hour",
+            Self::Weekly => "seven_day",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Session => "5h: ",
+            Self::Weekly => "Weekly: ",
+        }
+    }
+
+    fn window_ms(self) -> f64 {
+        match self {
+            Self::Session => 5.0 * 60.0 * 60.0 * 1000.0,
+            Self::Weekly => 7.0 * 24.0 * 60.0 * 60.0 * 1000.0,
+        }
+    }
+}
+
+/// Session and weekly usage from the status payload's `rate_limits` alone.
+///
+/// Deliberate divergence: ccstatusline also asks Anthropic's usage API when
+/// the payload lacks the bucket or the session has been idle for three
+/// minutes. The native renderer never makes that request; it shows what the
+/// payload holds, and nothing when the bucket is missing.
+fn render_usage(
+    item: &WidgetItem,
+    status: &StatusInput,
+    kind: UsageKind,
+    now_ms: f64,
+) -> Option<String> {
+    let (used, resets_at) = status.rate_limit(kind.bucket());
+    let percent = used?.clamp(0.0, 100.0);
+    let inverted = item.metadata.get("invert").map(String::as_str) == Some("true");
+    let rendered = if inverted { 100.0 - percent } else { percent };
+    let percent_text = format!("{}%", javascript_to_fixed(rendered, 1));
+    let cursor = || {
+        if item.metadata.get("cursor").map(String::as_str) != Some("true") {
+            return None;
+        }
+        let elapsed = usage_window_elapsed_percent(resets_at?, now_ms, kind.window_ms())?;
+        Some(if inverted { 100.0 - elapsed } else { elapsed })
+    };
+    let display = match item.metadata.get("display").map(String::as_str) {
+        Some("slider") => format!("{} {percent_text}", slider_bar(rendered, cursor())),
+        Some("slider-only") => slider_bar(rendered, cursor()),
+        _ => percent_text,
+    };
+    Some(labeled(item, kind.label(), &display))
+}
+
+/// ccstatusline buildUsageWindow's elapsed percentage for a window that ends
+/// at `resets_at` (epoch seconds). The reset time takes a round trip through
+/// a JavaScript Date, which truncates to whole milliseconds; a time outside
+/// the Date range has no window.
+fn usage_window_elapsed_percent(resets_at: f64, now_ms: f64, duration_ms: f64) -> Option<f64> {
+    const MAX_DATE_MS: f64 = 8.64e15;
+    let reset_ms = (resets_at * 1000.0).trunc();
+    if !reset_ms.is_finite() || reset_ms.abs() > MAX_DATE_MS {
+        return None;
+    }
+    let elapsed = (now_ms - (reset_ms - duration_ms)).clamp(0.0, duration_ms);
+    Some(elapsed / duration_ms * 100.0)
+}
+
+pub fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_millis() as f64)
 }
 
 fn render_model(item: &WidgetItem, status: &StatusInput) -> Option<String> {
@@ -145,12 +357,7 @@ fn render_model(item: &WidgetItem, status: &StatusInput) -> Option<String> {
     if model.is_empty() {
         return None;
     }
-    let short = remove_parenthesized_suffix(model);
-    Some(if item.raw_value.unwrap_or(false) {
-        short.to_string()
-    } else {
-        format!("Model: {short}")
-    })
+    Some(labeled(item, "Model: ", remove_parenthesized_suffix(model)))
 }
 
 fn render_thinking_effort(item: &WidgetItem, status: &StatusInput) -> String {
@@ -162,16 +369,77 @@ fn render_thinking_effort(item: &WidgetItem, status: &StatusInput) -> String {
     }
 }
 
-fn render_cwd(item: &WidgetItem, status: &StatusInput) -> Option<String> {
-    let cwd = status.cwd()?;
-    if cwd.is_empty() {
-        return None;
-    }
-    Some(if item.raw_value.unwrap_or(false) {
-        cwd.to_string()
+fn render_cwd(item: &WidgetItem, status: &StatusInput) -> Result<Option<String>, RenderError> {
+    let Some(cwd) = status.cwd().filter(|cwd| !cwd.is_empty()) else {
+        return Ok(None);
+    };
+    let path = if item.metadata.get("fishStyle").map(String::as_str) == Some("true") {
+        fish_style_path(cwd, env::var("HOME").ok().as_deref())?
     } else {
-        format!("cwd: {cwd}")
-    })
+        cwd.to_string()
+    };
+    Ok(Some(labeled(item, "cwd: ", &path)))
+}
+
+/// ccstatusline's fish-style path: home becomes `~`, every middle directory
+/// keeps its first grapheme (two for a hidden directory), and the first and
+/// last parts stay whole. Windows separators, abbreviated emoji, and an
+/// unknown home delegate.
+fn fish_style_path(path: &str, home: Option<&str>) -> Result<String, RenderError> {
+    let Some(home) = home.filter(|home| !home.is_empty()) else {
+        return Err(RenderError::NeedsFallback(
+            "fish-style cwd needs HOME".into(),
+        ));
+    };
+    if path.contains('\\') || home.contains('\\') {
+        return Err(RenderError::NeedsFallback(
+            "fish-style cwd with backslash separators".into(),
+        ));
+    }
+    let normalized = if path == home {
+        "~".to_string()
+    } else if let Some(rest) = path.strip_prefix(home).filter(|rest| rest.starts_with('/')) {
+        format!("~{rest}")
+    } else {
+        path.to_string()
+    };
+    let parts = normalized
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    let last = parts.len().saturating_sub(1);
+    let mut abbreviated = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        if index == 0 || index == last {
+            abbreviated.push((*part).to_string());
+            continue;
+        }
+        // Whole grapheme clusters, as the reference's Intl.Segmenter keeps
+        // them. Emoji sequences delegate: their clustering tracks the Unicode
+        // version of each segmenter.
+        let mut graphemes = part.graphemes(true);
+        let first = graphemes.next().unwrap_or_default();
+        let second = graphemes.next().unwrap_or_default();
+        let kept = if first == "." && !second.is_empty() {
+            format!("{first}{second}")
+        } else {
+            first.to_string()
+        };
+        if kept.chars().any(|character| {
+            character == '\u{200d}' || character == '\u{fe0f}' || character as u32 >= 0x1f000
+        }) {
+            return Err(RenderError::NeedsFallback(
+                "fish-style cwd abbreviates an emoji sequence".into(),
+            ));
+        }
+        abbreviated.push(kept);
+    }
+    let root_length = normalized.len() - normalized.trim_start_matches('/').len();
+    Ok(format!(
+        "{}{}",
+        &normalized[..root_length],
+        abbreviated.join("/")
+    ))
 }
 
 fn render_git_branch(item: &WidgetItem, status: &StatusInput, git: &mut GitResolver) -> String {
@@ -272,8 +540,16 @@ fn javascript_to_fixed(value: f64, decimals: usize) -> String {
     format!("{whole}.{fraction:0decimals$}")
 }
 
+/// ECMAScript Math.round: nearest integer, ties toward positive infinity,
+/// computed exactly (unlike `floor(x + 0.5)`, which rounds the largest double
+/// below one half up).
 fn js_round(value: f64) -> f64 {
-    (value + 0.5).floor()
+    let floor = value.floor();
+    if value - floor >= 0.5 {
+        floor + 1.0
+    } else {
+        floor
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +564,81 @@ mod tests {
 
     fn status(value: serde_json::Value) -> StatusInput {
         StatusInput::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn fish_style_paths_match_the_reference_abbreviation() {
+        let home = Some("/Users/me");
+        let fish = |path| fish_style_path(path, home).unwrap();
+        assert_eq!(fish("/Users/me"), "~");
+        assert_eq!(fish("/Users/me/Documents/Projects/app"), "~/D/P/app");
+        assert_eq!(fish("/Users/me/.config/nvim/lua"), "~/.c/n/lua");
+        assert_eq!(fish("/Users/mex/a/b"), "/Users/m/a/b");
+        assert_eq!(fish("//srv//data/x/"), "//srv/d/x");
+        assert_eq!(fish("/"), "/");
+        assert_eq!(fish("/Users/me/\u{9879}\u{76ee}/x"), "~/\u{9879}/x");
+        assert_eq!(fish("/Users/me/e\u{301}t\u{e9}/x"), "~/e\u{301}/x");
+        assert_eq!(fish("/Users/me/.\u{e9}t\u{e9}/x"), "~/.\u{e9}/x");
+        assert!(fish_style_path("/Users/me/\u{1f600}dir/x", home).is_err());
+        assert!(fish_style_path("C:\\Users\\me", home).is_err());
+        assert!(fish_style_path("/x/y/z", None).is_err());
+    }
+
+    #[test]
+    fn slider_rounds_like_math_round_and_clamps_the_cursor() {
+        assert_eq!(
+            slider_bar(25.0, None),
+            "\u{2593}\u{2593}\u{2593}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}"
+        );
+        assert_eq!(
+            slider_bar(4.999_999_999_999_999, None)
+                .chars()
+                .filter(|c| *c == '\u{2593}')
+                .count(),
+            0
+        );
+        assert_eq!(
+            slider_bar(0.0, Some(100.0)).chars().last(),
+            Some('\u{2502}')
+        );
+        assert_eq!(
+            slider_bar(100.0, Some(0.0)).chars().next(),
+            Some('\u{2502}')
+        );
+        assert_eq!(js_round(0.499_999_999_999_999_94), 0.0);
+        assert_eq!(js_round(2.5), 3.0);
+    }
+
+    #[test]
+    fn usage_window_cursor_follows_the_reset_time() {
+        let five_hours = 5.0 * 3_600_000.0;
+        let now = 1_800_000_000_000.0;
+        let reset = (now + 2.0 * 3_600_000.0) / 1000.0;
+        let elapsed = usage_window_elapsed_percent(reset, now, five_hours).unwrap();
+        assert!((elapsed - 60.0).abs() < 1e-9);
+        assert_eq!(
+            usage_window_elapsed_percent(1.0, now, five_hours),
+            Some(100.0)
+        );
+        assert_eq!(usage_window_elapsed_percent(1e13, now, five_hours), None);
+    }
+
+    #[test]
+    fn usage_without_its_bucket_renders_nothing_rather_than_fetching() {
+        let mut weekly = item("weekly-usage");
+        weekly.metadata.insert("display".into(), "slider".into());
+        let no_limits = status(json!({}));
+        assert_eq!(
+            render_usage(&weekly, &no_limits, UsageKind::Weekly, 0.0),
+            None
+        );
+        let limits = status(json!({ "rate_limits": { "seven_day": { "used_percentage": 12 } } }));
+        assert_eq!(
+            render_usage(&weekly, &limits, UsageKind::Weekly, 0.0).as_deref(),
+            Some(
+                "Weekly: \u{2593}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591} 12.0%"
+            )
+        );
     }
 
     #[test]

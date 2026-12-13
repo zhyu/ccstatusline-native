@@ -1,0 +1,156 @@
+{
+  "version": 4,
+  "lines": [
+    [
+      {
+        "id": "0-0",
+        "backgroundColor": "bgBrightBlack",
+        "type": "context-bar",
+        "metadata": {
+          "display": "slider"
+        },
+        "rawValue": true,
+        "merge": true
+      },
+      {
+        "id": "0-1",
+        "backgroundColor": "bgWhite",
+        "type": "compaction-counter",
+        "metadata": {
+          "showTriggers": "false",
+          "showReclaimed": "false"
+        }
+      },
+      {
+        "id": "0-2",
+        "backgroundColor": "bgBrightWhite",
+        "type": "cache-hit-rate",
+        "metadata": {
+          "cacheScopeSession": "false",
+          "label": "Cache Hit - T: "
+        },
+        "merge": true
+      },
+      {
+        "id": "0-3",
+        "backgroundColor": "bgCyan",
+        "type": "cache-hit-rate",
+        "metadata": {
+          "cacheScopeSession": "true",
+          "label": "S: "
+        },
+        "rawValue": false
+      },
+      {
+        "id": "0-4",
+        "backgroundColor": "bgWhite",
+        "type": "session-cost",
+        "rawValue": true
+      },
+      {
+        "id": "0-5",
+        "type": "flex-separator",
+        "color": "magenta"
+      },
+      {
+        "id": "0-6",
+        "type": "model",
+        "color": "cyan",
+        "rawValue": true,
+        "merge": true
+      },
+      {
+        "id": "0-7",
+        "type": "thinking-effort",
+        "backgroundColor": "bgMagenta",
+        "rawValue": true
+      },
+      {
+        "id": "0-8",
+        "type": "vim-mode",
+        "backgroundColor": "bgBrightGreen",
+        "metadata": {
+          "format": "word"
+        }
+      }
+    ],
+    [
+      {
+        "id": "1-0",
+        "backgroundColor": "bgBrightRed",
+        "type": "session-usage",
+        "metadata": {
+          "display": "slider",
+          "cursor": "true"
+        }
+      },
+      {
+        "id": "1-1",
+        "backgroundColor": "bgBrightMagenta",
+        "type": "weekly-usage",
+        "metadata": {
+          "display": "slider",
+          "invert": "false",
+          "label": "7d: ",
+          "cursor": "true"
+        }
+      }
+    ],
+    [
+      {
+        "id": "2-0",
+        "type": "current-working-dir",
+        "rawValue": true,
+        "metadata": {
+          "fishStyle": "true"
+        }
+      },
+      {
+        "id": "2-1",
+        "type": "custom-command",
+        "backgroundColor": "bgBrightBlue",
+        "commandPath": "ccstatusline-native --git-summary"
+      }
+    ]
+  ],
+  "colorLevel": 3,
+  "defaultPadding": " ",
+  "defaultPaddingSide": "both",
+  "inheritSeparatorColors": false,
+  "globalBold": false,
+  "gitCacheTtlSeconds": 5,
+  "terminalWidthCacheTtlSeconds": 5,
+  "customCommandCacheTtlSeconds": 0,
+  "minimalistMode": false,
+  "powerline": {
+    "enabled": true,
+    "separators": [
+      "",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ],
+    "separatorInvertBackground": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "startCaps": [
+      "",
+      ""
+    ],
+    "endCaps": [
+      "",
+      ""
+    ],
+    "theme": "nord",
+    "autoAlign": false,
+    "continueThemeAcrossLines": false
+  },
+  "exportedBy": "2.2.34"
+}

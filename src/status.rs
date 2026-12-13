@@ -222,6 +222,44 @@ impl StatusInput {
         }
     }
 
+    /// `cost.total_cost_usd` after ccstatusline's numeric-string coercion.
+    pub fn total_cost_usd(&self) -> Option<f64> {
+        coerced_number(self.root.get("cost")?.get("total_cost_usd")?)
+    }
+
+    /// A `rate_limits` bucket's `used_percentage` and `resets_at` (epoch
+    /// seconds), after numeric-string coercion. Null and absent are `None`.
+    pub fn rate_limit(&self, bucket: &str) -> (Option<f64>, Option<f64>) {
+        let period = self
+            .root
+            .get("rate_limits")
+            .and_then(|limits| limits.get(bucket));
+        let field = |name: &str| {
+            period
+                .and_then(|period| period.get(name))
+                .and_then(coerced_number)
+        };
+        (field("used_percentage"), field("resets_at"))
+    }
+
+    /// ccstatusline getContextWindowTurnCacheTokens: `(read, creation, input)`
+    /// from an object-form `context_window.current_usage`, else `None`.
+    pub fn turn_cache_tokens(&self) -> Option<(f64, f64, f64)> {
+        let Some(Value::Object(usage)) = self
+            .root
+            .get("context_window")
+            .and_then(|window| window.get("current_usage"))
+        else {
+            return None;
+        };
+        let count = |key: &str| nonnegative(usage.get(key)).unwrap_or(0.0);
+        Some((
+            count("cache_read_input_tokens"),
+            count("cache_creation_input_tokens"),
+            count("input_tokens"),
+        ))
+    }
+
     fn nested_str(&self, path: &[&str]) -> Option<&str> {
         let mut value = &self.root;
         for key in path {
@@ -245,6 +283,16 @@ impl ContextWindowMetrics {
             total_tokens: None,
         }
     }
+}
+
+/// A finite JSON number or numeric string, without clamping.
+fn coerced_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(number) if !number.trim().is_empty() => parse_javascript_number(number),
+        _ => None,
+    }
+    .filter(|number| number.is_finite())
 }
 
 fn nonnegative(value: Option<&Value>) -> Option<f64> {

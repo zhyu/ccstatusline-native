@@ -103,7 +103,10 @@ fast path supports version 3 and version 4 settings with:
 - configured separators, inverted separator flags, start caps, and end caps;
 - `defaultPadding` with `defaultPaddingSide` `both` (the default), `left`, or
   `right`;
-- `autoAlign: false` and `continueThemeAcrossLines: false`; and
+- `autoAlign: false` and `continueThemeAcrossLines: false`;
+- per-widget `merge: true` or `false` (merged widgets share a theme color and
+  drop the separator between them; `"no-padding"` delegates);
+- an `exportedBy` key, which the TUI's export writes and loading ignores; and
 - no global bold/minimalist mode, global color overrides, number formats,
   update message, or unknown settings.
 
@@ -122,13 +125,32 @@ These widgets are implemented:
 | `type` | Implemented behavior and widget-specific options |
 | --- | --- |
 | `vim-mode` | Vim mode from Claude's status input; `metadata.format` values `icon-dash-letter`, `icon-letter`, `icon`, `letter`, and `word`; `metadata.nerdFont` values `true` and `false` |
-| `context-bar` | `metadata.display` values `progress-short` and `progress`, including live or transcript-derived context length, model-window fallback, token formatting, and progress bar |
+| `context-bar` | `metadata.display` values `progress-short`, `progress`, `slider`, and `slider-only`, including live or transcript-derived context length, model-window fallback, token formatting, and the bar |
 | `flex-separator` | Full-width spacing and multiple-flex distribution |
 | `model` | Model display name and `rawValue` behavior |
 | `thinking-effort` | Live status value with transcript/settings/default resolution and `rawValue` behavior |
-| `current-working-dir` | Current directory and `rawValue` behavior |
+| `current-working-dir` | Current directory, `rawValue` behavior, and `metadata.fishStyle`, abbreviating by grapheme cluster (an emoji middle directory, backslash paths, or an unset `HOME` delegate) |
 | `git-branch` | Repository discovery, branch/no-git rendering, `rawValue` behavior, and the `metadata.hide` list's `no-git` state |
+| `session-cost` | `cost.total_cost_usd` as `$0.00`, with `rawValue` behavior; a negative cost delegates |
+| `cache-hit-rate` | Turn scope from `context_window.current_usage`, or `metadata.cacheScopeSession: "true"` for cumulative transcript totals; `n/a` and `0.0%` states; `metadata.label` |
+| `compaction-counter` | The default `↻ N` count of main-chain compaction boundaries; `metadata.showTriggers` and `metadata.showReclaimed` only as `"false"` |
+| `session-usage`, `weekly-usage` | Payload-only usage percent (see below); `metadata.display` absent, `slider`, or `slider-only`; `metadata.cursor`, `metadata.invert`, and `metadata.label` |
 | `custom-command` | Only the intrinsic `commandPath: "ccstatusline-native --git-summary"`; `timeout` may be absent or `1000`, and `preserveColors` may be absent or `false` |
+
+`session-usage` and `weekly-usage` deliberately differ from the reference:
+they read only the status payload's `rate_limits` (`five_hour` and
+`seven_day`) and never call Anthropic's usage API. ccstatusline also asks that
+API when the payload lacks the bucket, and refreshes from it once the
+session's last response is more than three minutes old. Natively a missing
+bucket renders nothing, an idle session keeps showing the payload's percent,
+and a missing `five_hour.resets_at` draws no time cursor where the reference
+would estimate one from transcript block metrics. `fable-weekly-usage` has no
+payload bucket and stays on the fallback path.
+
+This holds only while the configuration renders natively. A configuration the
+validator rejects, or a render that needs the reference (for example an emoji
+directory under `fishStyle`), runs ccstatusline itself, which then behaves as
+upstream does, usage API included.
 
 `context-bar` prefers Claude Code's live `context_window` metrics. When those
 metrics are temporarily null and a nonempty `transcript_path` is present, it
@@ -243,7 +265,7 @@ Implement ccstatusline compatibility in ccstatusline-native.
 Reference: ccstatusline 2.2.34
 Config: /Users/me/.config/ccstatusline/settings.json
 Config SHA-256: 0123456789abcdef...
-- `/lines/0/2/type`: unsupported widget `session-cost`; value = `"session-cost"`
+- `/lines/0/2/type`: unsupported widget `fable-weekly-usage`; value = `"fable-weekly-usage"`
 
 Please add the smallest renderer/config capability, fixtures, and differential
 tests needed for these options.

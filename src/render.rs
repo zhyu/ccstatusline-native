@@ -47,6 +47,7 @@ struct Element {
     foreground: Rgb,
     background: Rgb,
     original_index: usize,
+    merges_with_next: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +73,18 @@ pub fn render(
     status: &StatusInput,
     detected_width: Option<usize>,
 ) -> Result<String, RenderError> {
-    let mut git = GitResolver::new(settings.git_cache_ttl_seconds);
+    render_at(settings, status, detected_width, crate::widgets::now_ms())
+}
+
+/// Render as of `now_ms`, which places the usage widgets' time cursor.
+pub fn render_at(
+    settings: &Settings,
+    status: &StatusInput,
+    detected_width: Option<usize>,
+    now_ms: f64,
+) -> Result<String, RenderError> {
+    let mut state =
+        crate::widgets::WidgetState::new(GitResolver::new(settings.git_cache_ttl_seconds), now_ms);
     let mut pre_rendered_lines = Vec::with_capacity(settings.lines.len());
     for line in &settings.lines {
         let mut rendered = Vec::with_capacity(line.len());
@@ -80,7 +92,7 @@ pub fn render(
             let content = if item.kind == "flex-separator" {
                 String::new()
             } else {
-                crate::widgets::render(item, status, &mut git)?.unwrap_or_default()
+                crate::widgets::render(item, status, &mut state)?.unwrap_or_default()
             };
             if crate::ansi::requires_reference_width(&content) {
                 return Err(RenderError::NeedsFallback(
@@ -133,12 +145,18 @@ fn render_powerline_line(
             continue;
         }
         let theme_index = color_index % NORD_FOREGROUNDS.len();
-        color_index += 1;
+        // Merged widgets share one theme color: the index advances only at
+        // the end of a merge group.
+        let merges_with_next = merge_reaches_next_rendered(widgets, pre_rendered, original_index);
+        if !merges_with_next {
+            color_index += 1;
+        }
         elements.push(Element {
             content: format!("{leading_padding}{}{trailing_padding}", rendered.content),
             foreground: NORD_FOREGROUNDS[theme_index],
             background: NORD_BACKGROUNDS[theme_index],
             original_index,
+            merges_with_next,
         });
     }
     if elements.is_empty() {
@@ -225,7 +243,7 @@ fn render_powerline_line(
             continue;
         }
 
-        if let Some(next) = next {
+        if let Some(next) = next.filter(|_| !widget.merges_with_next) {
             let separator_index = global_separator_offset + local_separator_index;
             let separator_slot = separator_index % settings.powerline.separators.len();
             let separator = &settings.powerline.separators[separator_slot];
@@ -338,24 +356,64 @@ fn cap_at(caps: &[String], index: usize) -> &str {
     }
 }
 
+fn merges(widget: &WidgetItem) -> bool {
+    widget.merge == Some(serde_json::Value::Bool(true))
+}
+
+/// ccstatusline canMergeWithNextRenderedWidget: a merge reaches the next
+/// widget that renders something, carrying past an empty widget only when
+/// that widget merges onward too; a flex separator ends it.
+fn merge_reaches_next_rendered(
+    widgets: &[WidgetItem],
+    rendered: &[PreRendered],
+    index: usize,
+) -> bool {
+    if !merges(&widgets[index]) {
+        return false;
+    }
+    for (next, widget) in widgets.iter().enumerate().skip(index + 1) {
+        if widget.kind == "flex-separator" {
+            return false;
+        }
+        if rendered
+            .get(next)
+            .is_some_and(|entry| !entry.content.is_empty())
+        {
+            return true;
+        }
+        if !merges(widget) {
+            return false;
+        }
+    }
+    false
+}
+
+/// ccstatusline countSeparatorSlots: separators drawn on this line, which
+/// merged neighbours do not use.
 fn count_separator_slots(widgets: &[WidgetItem], rendered: &[PreRendered]) -> usize {
     let mut count = 0;
     let mut has_previous = false;
+    let mut previous_merges = false;
     for (index, widget) in widgets.iter().enumerate() {
         if widget.kind == "flex-separator" {
             has_previous = false;
+            previous_merges = false;
             continue;
         }
         if rendered
             .get(index)
             .is_none_or(|entry| entry.content.is_empty())
         {
+            if !merges(widget) {
+                previous_merges = false;
+            }
             continue;
         }
-        if has_previous {
+        if has_previous && !previous_merges {
             count += 1;
         }
         has_previous = true;
+        previous_merges = merges(widget);
     }
     count
 }
@@ -586,6 +644,62 @@ mod tests {
             replace_spaces_for_output(&format!("{separator} N {icon}  x")),
             format!("{separator}\u{a0}N\u{a0}{icon}\u{2002}\u{a0}x")
         );
+    }
+
+    #[test]
+    fn usage_layout_matches_the_pinned_oracle() {
+        let settings: Settings =
+            serde_json::from_str(include_str!("../tests/fixtures/settings-v4-usage.json")).unwrap();
+        let transcript = format!(
+            "{}/tests/fixtures/usage-transcript.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let status = StatusInput::parse(
+            include_str!("../tests/fixtures/status-usage.json")
+                .replace("TRANSCRIPT", &transcript)
+                .as_bytes(),
+        )
+        .unwrap();
+        // The fixture's reset times lie far in the past and future, so the
+        // time cursor sits at the window's end and start whatever the clock.
+        for (width, expected) in [
+            (
+                60,
+                "dc30fac19fb3dfde286b18c1669c0deec88b3d5c7ea59d3a8791c9dfaad26e82",
+            ),
+            (
+                100,
+                "d16f570cdd1e24fe058bbcd737db3c9f2edbb334cf0da99dc66c5468f86558cf",
+            ),
+            (
+                160,
+                "c54c0f5bdf41b0836c92f80a4de136acfc325c62b6f6847e22785f7359c61f10",
+            ),
+        ] {
+            let output = render(&settings, &status, Some(width)).unwrap();
+            let actual = format!("{:x}", Sha256::digest(output.as_bytes()));
+            assert_eq!(
+                actual, expected,
+                "usage layout oracle mismatch at width {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn merged_widgets_share_a_color_and_skip_the_separator() {
+        let mut settings: Settings =
+            serde_json::from_str(include_str!("../tests/fixtures/settings-v4-usage.json")).unwrap();
+        settings.lines.truncate(1);
+        let status = StatusInput::parse(
+            br#"{"vim":{"mode":"NORMAL"},"model":"Opus","effort":{"level":"high"}}"#,
+        )
+        .unwrap();
+        let output = render(&settings, &status, Some(200)).unwrap();
+        // Model merges into thinking effort: one background, no separator.
+        let model = output.find("Opus").unwrap();
+        let effort = output[model..].find("high").unwrap() + model;
+        assert!(!output[model..effort].contains('\u{e0b8}'));
+        assert_eq!(output[model..effort].matches("\x1b[48;2;").count(), 1);
     }
 
     #[test]

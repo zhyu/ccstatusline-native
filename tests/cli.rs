@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 fn unsupported_config(directory: &std::path::Path) -> std::path::PathBuf {
     let mut config: Value = serde_json::from_str(include_str!("fixtures/settings.json")).unwrap();
-    config["lines"][0][0]["type"] = Value::String("session-cost".into());
+    config["lines"][0][0]["type"] = Value::String("fable-weekly-usage".into());
     let path = directory.join("settings.json");
     fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     path
@@ -824,7 +824,7 @@ fn check_config_json_contains_copyable_unsupported_paths() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["supported"], false);
     assert_eq!(report["issues"][0]["path"], "/lines/0/0/type");
-    assert_eq!(report["issues"][0]["value"], "session-cost");
+    assert_eq!(report["issues"][0]["value"], "fable-weekly-usage");
 }
 
 #[test]
@@ -861,4 +861,50 @@ fn context_window_override_outranks_live_window_size() {
         format!("{:x}", Sha256::digest(&output.stdout)),
         "6d6af136a5883a20b7ac659695607820591397a8d3ca70b59a53c9c2ddd4e48f"
     );
+}
+
+#[test]
+fn usage_widgets_without_rate_limits_render_natively_without_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("settings.json");
+    fs::write(&config, include_bytes!("fixtures/settings-v4-usage.json")).unwrap();
+    // A fallback would exit 97: the payload-only usage widgets must never
+    // hand a missing bucket to the reference, which would call the usage API.
+    let reference = executable_script(temp.path(), "exit 97");
+    let mut status: Value =
+        serde_json::from_slice(include_bytes!("fixtures/status-usage.json")).unwrap();
+    status.as_object_mut().unwrap().remove("rate_limits");
+    status["transcript_path"] = Value::String(
+        temp.path()
+            .join("missing.jsonl")
+            .to_string_lossy()
+            .into_owned(),
+    );
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ccstatusline-native"))
+        .args(["--config", config.to_str().unwrap()])
+        .env("CCSTATUSLINE_NATIVE_FALLBACK", reference)
+        .env("CCSTATUSLINE_WIDTH", "160")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&status).unwrap())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let rendered = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        rendered.lines().count(),
+        2,
+        "usage line should be empty: {rendered:?}"
+    );
+    assert!(rendered.contains("\u{21bb}\u{a0}0"));
 }

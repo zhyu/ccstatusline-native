@@ -1,0 +1,40 @@
+{
+  "session_id": "usage-fixture",
+  "transcript_path": "TRANSCRIPT",
+  "cwd": "/work/projects/.config/app",
+  "workspace": {
+    "current_dir": "/work/projects/.config/app"
+  },
+  "model": {
+    "id": "claude-opus-5-5",
+    "display_name": "Opus 5.5"
+  },
+  "effort": {
+    "level": "xhigh"
+  },
+  "vim": {
+    "mode": "NORMAL"
+  },
+  "cost": {
+    "total_cost_usd": 3.14159
+  },
+  "context_window": {
+    "context_window_size": 200000,
+    "current_usage": {
+      "input_tokens": 500,
+      "output_tokens": 200,
+      "cache_read_input_tokens": 30000,
+      "cache_creation_input_tokens": 5000
+    }
+  },
+  "rate_limits": {
+    "five_hour": {
+      "used_percentage": 23.4,
+      "resets_at": 1
+    },
+    "seven_day": {
+      "used_percentage": 41.25,
+      "resets_at": 4102444800
+    }
+  }
+}
