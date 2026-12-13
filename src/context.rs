@@ -9,6 +9,15 @@ use std::sync::LazyLock;
 
 const DEFAULT_CONTEXT_WINDOW_SIZE: f64 = 200_000.0;
 const CONTEXT_SIZE_FALLBACK_ENV_VAR: &str = "CCSTATUSLINE_CONTEXT_SIZE_FALLBACK";
+const CONTEXT_WINDOW_ENV_VAR: &str = "CCSTATUSLINE_CONTEXT_WINDOW_SIZE";
+
+// ccstatusline 2.2.34 CONTEXT_WINDOW_ENV_REGEX, applied to the trimmed value.
+// ASCII-only classes: non-ASCII input delegates because JavaScript's `\d`,
+// `\s`, and `trim` differ from Rust's Unicode-aware equivalents there.
+static CONTEXT_WINDOW_ENV: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i-u)^([0-9]+(?:[,_][0-9]+)*(?:\.[0-9]+)?)[ \t\n\x0B\x0C\r]*([km])?$")
+        .expect("valid context-window override regex")
+});
 
 static DELIMITED_CONTEXT_SIZE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:\(|\[)\s*(\d+(?:[,_]\d+)*(?:\.\d+)?)\s*([km])\s*(?:\)|\])")
@@ -173,7 +182,43 @@ fn compact_boundary_post_tokens(row: &Value) -> Option<f64> {
         .map(|tokens| tokens.max(0.0))
 }
 
-/// Infer the context-window size exactly where ContextBar uses token metrics.
+/// The `CCSTATUSLINE_CONTEXT_WINDOW_SIZE` override, which ccstatusline 2.2.34
+/// ranks above every other context-window source.
+pub fn context_window_override() -> Result<Option<f64>, ContextError> {
+    match std::env::var_os(CONTEXT_WINDOW_ENV_VAR) {
+        None => Ok(None),
+        Some(raw) => match raw.to_str() {
+            Some(raw) if raw.is_ascii() => Ok(parse_context_window_override(raw)),
+            _ => Err(ContextError::Unsupported(
+                "a non-ASCII CCSTATUSLINE_CONTEXT_WINDOW_SIZE",
+            )),
+        },
+    }
+}
+
+/// ccstatusline 2.2.34 parseContextWindowEnvValue for ASCII input.
+fn parse_context_window_override(raw: &str) -> Option<f64> {
+    let captures = CONTEXT_WINDOW_ENV.captures(raw.trim())?;
+    let numeric: f64 = captures[1].replace([',', '_'], "").parse().ok()?;
+    if !numeric.is_finite() || numeric <= 0.0 {
+        return None;
+    }
+    let multiplier = match captures.get(2).map(|unit| unit.as_str()) {
+        Some(unit) if unit.eq_ignore_ascii_case("m") => 1_000_000.0,
+        Some(_) => 1_000.0,
+        None => 1.0,
+    };
+    let size = numeric * multiplier;
+    if !size.is_finite() {
+        return None;
+    }
+    // Positive, so f64::round matches Math.round. Tiny windows are rejected.
+    let size = size.round();
+    (size >= 1000.0).then_some(size)
+}
+
+/// Infer the context-window size from the model identifier, then the
+/// last-resort fallback variable, then 200k.
 pub fn model_context_window_size(status: &StatusInput) -> f64 {
     let fallback = std::env::var(CONTEXT_SIZE_FALLBACK_ENV_VAR).ok();
     model_context_window_size_with_fallback(status, fallback.as_deref())
@@ -347,6 +392,32 @@ fn parse_context_window_size(identifier: &str) -> Option<f64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn context_window_override_matches_reference_parsing() {
+        for (raw, expected) in [
+            ("500000", Some(500_000.0)),
+            (" 1m ", Some(1_000_000.0)),
+            ("1M", Some(1_000_000.0)),
+            ("250k", Some(250_000.0)),
+            ("1.5K", Some(1_500.0)),
+            ("1,000,000", Some(1_000_000.0)),
+            ("1_000 k", Some(1_000_000.0)),
+            ("999.5", Some(1_000.0)),
+            ("999.4", None),
+            ("1.5", None),
+            ("", None),
+            ("   ", None),
+            ("0", None),
+            ("-5k", None),
+            ("1e6", None),
+            ("200kb", None),
+            ("1,,000", None),
+            (".5m", None),
+        ] {
+            assert_eq!(parse_context_window_override(raw), expected, "{raw:?}");
+        }
+    }
     use std::io::Write;
 
     fn transcript(lines: &[Value]) -> tempfile::NamedTempFile {

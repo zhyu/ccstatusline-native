@@ -4,7 +4,7 @@
 
 This repository is a strict native fast path for a useful subset of
 `ccstatusline`, not an independent status-line design. Its compatibility target
-is pinned in `src/lib.rs` and is currently `ccstatusline@2.2.30`.
+is pinned in `src/lib.rs` and is currently `ccstatusline@2.2.34`.
 
 The central invariant is:
 
@@ -78,6 +78,20 @@ decisions are:
   (`hideNoGit`, ...) stay unsupported because the reference migrates them on
   first load.
 
+The 2.2.34 pin bump audited 2.2.31..2.2.34 against the supported surface:
+
+- `flexMode` and `compactThreshold` are retired upstream and ignored whatever
+  their value; a known width always keeps `RESERVED_COLUMNS` (5) free, and a
+  width at or below the reserve still truncates.
+- `CCSTATUSLINE_CONTEXT_WINDOW_SIZE` ranks above the live window size for
+  `context-bar`, and the model/fallback chain no longer needs a transcript.
+  A non-ASCII override value delegates.
+- Final output turns a space right after a Private Use Area icon (not a
+  Powerline separator) into U+2002 instead of U+00A0.
+- New options stay unsupported: per-widget `metadata.label`, `context-bar`
+  `display: "line"`, `thinking-effort` `brackets`/`levelColors`/`bracketColor`,
+  and `git-branch` `fishStyle`.
+
 The Git-summary exception is deliberately narrow. `commandPath` must equal
 `ccstatusline-native --git-summary`; `timeout` may be absent or `1000`, and
 `preserveColors` may be absent or `false`. `maxWidth`, `rawValue`, `metadata`,
@@ -97,9 +111,9 @@ Use this sequence for every compatibility addition:
 3. Query the pinned behavior oracle. Prefer an installed reference, then:
 
    ```sh
-   bunx -y ccstatusline@2.2.30 --config tests/fixtures/example-settings.json
+   bunx -y ccstatusline@2.2.34 --config tests/fixtures/example-settings.json
    # or
-   npx --yes ccstatusline@2.2.30 --config tests/fixtures/example-settings.json
+   npx --yes ccstatusline@2.2.34 --config tests/fixtures/example-settings.json
    ```
 
    The reference persists migrated settings back to whatever file `--config`
@@ -112,7 +126,7 @@ Use this sequence for every compatibility addition:
    affect the feature.
 4. If outputs cannot distinguish the semantics, fetch the exact published
    package on demand into a temporary directory—for example with
-   `npm pack ccstatusline@2.2.30 --pack-destination "$TMPDIR"`—and inspect the
+   `npm pack ccstatusline@2.2.34 --pack-destination "$TMPDIR"`—and inspect the
    smallest relevant source area. Do not commit the archive or extracted code,
    and do not add ccstatusline as a submodule, subtree, or runtime source
    dependency.

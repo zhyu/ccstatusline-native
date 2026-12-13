@@ -35,11 +35,14 @@ pub struct Settings {
     pub version: u64,
     #[serde(default)]
     pub lines: Vec<Vec<WidgetItem>>,
-    #[serde(default = "default_flex_mode")]
-    pub flex_mode: String,
-    #[serde(default = "default_compact_threshold")]
-    #[allow(dead_code)] // Dormant while flexMode is restricted to `full`.
-    pub compact_threshold: f64,
+    // ccstatusline 2.2.34 retired flexMode and compactThreshold (the width now
+    // always reserves a fixed margin) and ignores them whatever their value.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub flex_mode: Option<Value>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub compact_threshold: Option<Value>,
     #[serde(default = "default_color_level")]
     pub color_level: u8,
     #[allow(dead_code)] // Used only by the non-Powerline renderer.
@@ -199,13 +202,6 @@ impl SupportReport {
     }
 }
 
-fn default_flex_mode() -> String {
-    // ccstatusline 2.2.30 defaults an absent flexMode to "full".
-    "full".to_string()
-}
-fn default_compact_threshold() -> f64 {
-    60.0
-}
 fn default_color_level() -> u8 {
     2
 }
@@ -301,13 +297,6 @@ pub fn support_report(config: &LoadedConfig) -> SupportReport {
     }
     if settings.lines.is_empty() {
         issues.push(issue("/lines", "at least one line is required", None));
-    }
-    if settings.flex_mode != "full" {
-        issues.push(issue(
-            "/flexMode",
-            "only flexMode=full is implemented",
-            Some(Value::from(settings.flex_mode.clone())),
-        ));
     }
     if settings.color_level != 3 {
         issues.push(issue(
@@ -479,13 +468,6 @@ fn validate_reference_schema(config: &LoadedConfig, issues: &mut Vec<SupportIssu
         return;
     };
 
-    if !(1.0..=99.0).contains(&config.settings.compact_threshold) {
-        issues.push(issue(
-            "/compactThreshold",
-            "ccstatusline requires a number from 1 through 99",
-            serde_json::Number::from_f64(config.settings.compact_threshold).map(Value::Number),
-        ));
-    }
     if !(0.0..=60.0).contains(&config.settings.git_cache_ttl_seconds) {
         issues.push(issue(
             "/gitCacheTtlSeconds",

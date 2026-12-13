@@ -6,7 +6,7 @@ deliberately limited subset of `ccstatusline` configuration with native startup
 speed and delegates everything else to the reference implementation.
 
 The project is built around one safety rule: a configuration is either known to
-match `ccstatusline@2.2.30`, or it is rejected by the fast path. Unsupported
+match `ccstatusline@2.2.34`, or it is rejected by the fast path. Unsupported
 settings are never silently approximated.
 
 ## Install
@@ -73,13 +73,15 @@ If direct and ancestor probes fail, the binary tries ccstatusline's final
 `tput cols` fallback. If that also yields no usable width, the native renderer
 uses ccstatusline's tested unknown-width behavior: flex separators become one
 space and width-based truncation is disabled. Terminal-width discovery alone
-never triggers the JavaScript fallback.
+never triggers the JavaScript fallback. A known width keeps five columns free
+at the right edge for Claude Code's own padding, as ccstatusline 2.2.34 does; a
+width of five or fewer still truncates, to nothing.
 
 Reference lookup is intentionally simple and pinned:
 
 1. an installed `ccstatusline` executable;
-2. `bunx -y ccstatusline@2.2.30`; then
-3. `npx --yes ccstatusline@2.2.30`.
+2. `bunx -y ccstatusline@2.2.34`; then
+3. `npx --yes ccstatusline@2.2.34`.
 
 `CCSTATUSLINE_NATIVE_FALLBACK` can name an explicit reference executable. A
 fallback may therefore need Bun/npm and network access when `ccstatusline` is
@@ -90,8 +92,8 @@ not already installed or cached; the native fast path does not.
 The compatibility validator in the current binary is authoritative. The
 fast path supports version 3 and version 4 settings with:
 
-- `flexMode: "full"` (the reference default since 2.2.30, so an absent
-  `flexMode` also matches) and truecolor `colorLevel: 3`;
+- truecolor `colorLevel: 3`. `flexMode` and `compactThreshold` were retired
+  in 2.2.34 and are ignored whatever their value, as the reference does;
 - `gitCacheTtlSeconds: 5` when the rich Git intrinsic is selected, matching
   its fallback helper;
 - `customCommandCacheTtlSeconds: 0` (the reference default) when the rich Git
@@ -134,9 +136,11 @@ derives context length from the latest eligible main-chain transcript usage row.
 After a `compact_boundary` record, pre-compaction usage no longer counts: the
 first post-compaction turn wins, then the boundary's `postTokens`, then zero,
 matching the reference fix in 2.2.25. Missing, unreadable, and empty
-transcripts have zero context. Model labels such as `(1M context)` supply a
-missing window size; otherwise the 2.2.30 `CCSTATUSLINE_CONTEXT_SIZE_FALLBACK`
-override or the 200k default is used. These documented startup and
+transcripts have zero context. The window size follows the 2.2.34 order: a
+valid `CCSTATUSLINE_CONTEXT_WINDOW_SIZE` override (such as `500000`, `250k` or
+`1m`; a non-ASCII value delegates), then the live window size, then a model
+label such as `(1M context)`, then `CCSTATUSLINE_CONTEXT_SIZE_FALLBACK`, then
+the 200k default. These documented startup and
 post-compaction states stay on the native path.
 
 ### Rich Git summary
@@ -236,7 +240,7 @@ The report identifies every unsupported value by JSON path, for example:
 ```text
 Implement ccstatusline compatibility in ccstatusline-native.
 
-Reference: ccstatusline 2.2.30
+Reference: ccstatusline 2.2.34
 Config: /Users/me/.config/ccstatusline/settings.json
 Config SHA-256: 0123456789abcdef...
 - `/lines/0/2/type`: unsupported widget `session-cost`; value = `"session-cost"`
@@ -279,7 +283,7 @@ cargo test --locked
 cargo build --release
 ```
 
-Compatibility work uses `ccstatusline@2.2.30` as a behavioral oracle. Run the
+Compatibility work uses `ccstatusline@2.2.34` as a behavioral oracle. Run the
 same config, stdin JSON, environment, working directory, and terminal width
 through both programs and compare raw bytes—not screenshots or visually
 similar text. Tests must cover ordinary output, narrow-width truncation,

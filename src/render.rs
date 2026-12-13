@@ -2,9 +2,33 @@ use crate::ansi::{truncate_styled, visible_text, visible_width};
 use crate::config::{Settings, WidgetItem};
 use crate::git::GitResolver;
 use crate::status::StatusInput;
+use regex::Regex;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 const FLEX_SENTINEL: &str = "\x01FLEX_SEP\x01";
+/// Columns ccstatusline 2.2.34 leaves free for Claude Code's status-line padding.
+const RESERVED_COLUMNS: usize = 5;
+
+// ccstatusline 2.2.34 PUA_THEN_SPACE_REGEX: a space right after a Private Use
+// Area character (a Nerd Font icon, but not a U+E0B0-U+E0D7 Powerline
+// separator), possibly after SGR codes or OSC 8 link sequences, becomes an en
+// space so Ghostty and kitty keep drawing the icon two cells wide.
+static PUA_THEN_SPACE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"([\x{E000}-\x{E0AF}\x{E0D8}-\x{F8FF}\x{F0000}-\x{FFFFD}\x{100000}-\x{10FFFD}]",
+        r"(?:\x1b\[[0-9;:]*m|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\))*) ",
+    ))
+    .expect("valid PUA-then-space regex")
+});
+
+/// ccstatusline 2.2.34 replaceSpacesForOutput: en spaces after icons, then
+/// non-breaking spaces everywhere else so editors do not trim the line.
+fn replace_spaces_for_output(text: &str) -> String {
+    PUA_THEN_SPACE
+        .replace_all(text, "${1}\u{2002}")
+        .replace(' ', "\u{a0}")
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -85,7 +109,7 @@ pub fn render(
             continue;
         }
         output.push_str("\x1b[0m");
-        output.push_str(&rendered.replace(' ', "\u{a0}"));
+        output.push_str(&replace_spaces_for_output(&rendered));
         output.push('\n');
         global_separator_offset += count_separator_slots(line, pre_rendered);
         global_cap_offset += count_cap_slots(line, pre_rendered);
@@ -231,9 +255,14 @@ fn render_powerline_line(
         }
     }
 
-    let effective_width = detected_width.and_then(|width| width.checked_sub(6));
+    // ccstatusline 2.2.34 reserves RESERVED_COLUMNS at the right edge. An
+    // unknown or zero detected width means no effective width; a detected
+    // width at or below the reserve yields zero, which still truncates.
+    let effective_width = detected_width
+        .filter(|width| *width > 0)
+        .map(|width| width.saturating_sub(RESERVED_COLUMNS));
     if total_flex_count > 0 {
-        if let Some(width) = effective_width.filter(|width| *width > 0) {
+        if let Some(width) = effective_width {
             let parts = result.split(FLEX_SENTINEL).collect::<Vec<_>>();
             let content_width = parts.iter().map(|part| visible_width(part)).sum::<usize>();
             let flex_count = parts.len().saturating_sub(1);
@@ -251,7 +280,7 @@ fn render_powerline_line(
         }
     }
 
-    if let Some(width) = effective_width.filter(|width| *width > 0) {
+    if let Some(width) = effective_width {
         if visible_width(&result) > width {
             result = truncate_styled(&result, width);
         }
@@ -376,27 +405,27 @@ mod tests {
         [
             (
                 60,
-                "5d3f5dc862cc964768c9b1a0d919d35322899489c2fcd70b939a3984433100df",
+                "85db9b22033ecdb9a06bfc913c2ad00da48d03ef46716215154bc83dafab35fa",
             ),
             (
                 70,
-                "547b7befa33ced8862589dd5b9ffb6685dea6961f6150833c7360896f4d72f35",
+                "dc98d6ea2db02a9473dfa2ae70bada173e5e06dcad31ec73a1b71564b39a5d28",
             ),
             (
                 80,
-                "66f2583e26ffd5aeae8121344c8a934fa3e4b8892563c28ae67138d43b3f3ebc",
+                "28004278acff797a4006ab6b0e98ed05ca079a75f458ebaff39592c0153f5bf7",
             ),
             (
                 100,
-                "d4c42192a28e49d25c61b11a4705bd66bd3f1d20f2a4558a8282a2782c786ce1",
+                "4f9059a10559a7ced3c0d3d32f1ded6ce9d306d70b2777b0936738f6d48eda9b",
             ),
             (
                 120,
-                "bcd619783ccc4169b5a0c36c3bb5c4a1e1169847a01b3a19bf39cdb8d0749017",
+                "2e9cbbd8b9a8c1b7d004c9cdfb107756f440d195cac0ffa76d2005667d152ea2",
             ),
             (
                 160,
-                "9149d127a035603917918e030964fbbe3a3194fbb3004d257a2b14a9c6c2159a",
+                "fc1a39943d94ac45bd0707d159cece7ec6be523e0ce295485d778b1a11c8ca2b",
             ),
         ]
     }
@@ -422,15 +451,15 @@ mod tests {
         let cases = [
             (
                 80,
-                "66f2583e26ffd5aeae8121344c8a934fa3e4b8892563c28ae67138d43b3f3ebc",
+                "28004278acff797a4006ab6b0e98ed05ca079a75f458ebaff39592c0153f5bf7",
             ),
             (
                 131,
-                "c33bf207ab26ea22b48f416c9fa9753b32f904fc61e4a7fbdc44a8129f3a0766",
+                "5c100ca4206c02099534b80e094e38386adb4032e07ab6f9338b91931a4f0084",
             ),
             (
                 200,
-                "03799acc335e69780fbb4555de82c8d4f97a1629907583c645c569a81f4433f0",
+                "2ae674a4e05f016b0a563b1c9138dac46ff48edecf9b18f1fea5c023d31a14d0",
             ),
         ];
 
@@ -477,15 +506,15 @@ mod tests {
         for (width, expected) in [
             (
                 80,
-                "66f2583e26ffd5aeae8121344c8a934fa3e4b8892563c28ae67138d43b3f3ebc",
+                "28004278acff797a4006ab6b0e98ed05ca079a75f458ebaff39592c0153f5bf7",
             ),
             (
                 131,
-                "c33bf207ab26ea22b48f416c9fa9753b32f904fc61e4a7fbdc44a8129f3a0766",
+                "5c100ca4206c02099534b80e094e38386adb4032e07ab6f9338b91931a4f0084",
             ),
             (
                 200,
-                "03799acc335e69780fbb4555de82c8d4f97a1629907583c645c569a81f4433f0",
+                "2ae674a4e05f016b0a563b1c9138dac46ff48edecf9b18f1fea5c023d31a14d0",
             ),
         ] {
             let output = render(&intrinsic, &status, Some(width)).unwrap();
@@ -505,27 +534,27 @@ mod tests {
         for (width, expected) in [
             (
                 60,
-                "b1ae7534299286799be6bdd627ba6611caa7b95da8e62d6c65e08202f190361a",
+                "d7f7a203ec2eef601936455943f6619845ec53681981256accac19e0a3c54925",
             ),
             (
                 70,
-                "4510e7851e8ba3998ed91b9d8a6553e39dacf6355a39ba2ea90dce638bc97d6b",
+                "85834ae1baee912976eb25649ca474a61b043f282442d7c308212919c7035e6e",
             ),
             (
                 80,
-                "69de4f22e3c6597e449fbcc1d7250c590b9c2dfc5fdee2b231f2c528aef88778",
+                "14756d79bbd031dec9db0df368d5090f66b8bc27ce1f7d27c8567707b9ddd104",
             ),
             (
                 100,
-                "06b2f02b09f09ef3b7b9ee92848722b2c828135d64b06c6d398fc32ee5d8ec18",
+                "f337cf98dacfe2f28c116690bfcad6276675ca749a7a197fb76ba1b5dcb7e116",
             ),
             (
                 120,
-                "78a2fb679f0fd51b742b9b28d864a901072b56cb6f3d3b6e41c291b48656dc35",
+                "a2a6a706ef8c3450f9d9baac6bfff70a53b963f6ca0af0b6f39e10cf106c6dac",
             ),
             (
                 160,
-                "f03ff0354204f430b7772d5cc3307c82e9efe2afdbe90da5b1a70c6b0008c98e",
+                "ea0b3f42368f7ba8908cfcb9b19b308de07888401e2ba5810ac4ec8420f5c86a",
             ),
         ] {
             let output = render(&hidden, &status, Some(width)).unwrap();
@@ -535,6 +564,44 @@ mod tests {
                 "hide no-git oracle mismatch at width {width}"
             );
         }
+    }
+
+    #[test]
+    fn spaces_after_nerd_font_icons_become_en_spaces() {
+        let icon = '\u{e62b}';
+        let separator = '\u{e0b0}';
+        assert_eq!(
+            replace_spaces_for_output(&format!("{icon} N")),
+            format!("{icon}\u{2002}N")
+        );
+        assert_eq!(
+            replace_spaces_for_output(&format!("{icon}\x1b[39m\x1b[49m N")),
+            format!("{icon}\x1b[39m\x1b[49m\u{2002}N")
+        );
+        assert_eq!(
+            replace_spaces_for_output(&format!("{icon}\x1b]8;;https://e\x07 N")),
+            format!("{icon}\x1b]8;;https://e\x07\u{2002}N")
+        );
+        assert_eq!(
+            replace_spaces_for_output(&format!("{separator} N {icon}  x")),
+            format!("{separator}\u{a0}N\u{a0}{icon}\u{2002}\u{a0}x")
+        );
+    }
+
+    #[test]
+    fn nerd_font_vim_icon_matches_the_pinned_oracle() {
+        let mut settings: Settings =
+            serde_json::from_str(include_str!("../tests/fixtures/settings.json")).unwrap();
+        let status = StatusInput::parse(include_bytes!("../tests/fixtures/status.json")).unwrap();
+        let metadata = &mut settings.lines[0][0].metadata;
+        metadata.insert("format".into(), "icon".into());
+        metadata.insert("nerdFont".into(), "true".into());
+        let output = render(&settings, &status, Some(120)).unwrap();
+        assert!(output.contains("\u{e62b}\u{2002}"));
+        assert_eq!(
+            format!("{:x}", Sha256::digest(output.as_bytes())),
+            "a0053ad29a44c7614ea6f1dc31094bf51ff58ba1bee53bfbeb688afa18f2e1b0"
+        );
     }
 
     #[test]
@@ -548,15 +615,15 @@ mod tests {
                 [
                     (
                         60,
-                        "d5f8c7cf1c8082a1ca80464b7c010d19cbd0e32fe161bb01de6fc9a5e5e6f707",
+                        "0b921f51339ab7d9573503bf121c7c1a112f6c0c0bef38a48719441932983a00",
                     ),
                     (
                         80,
-                        "86b065265847f9d773ddac72adf87ebf0f38be1880f9170d44596c6764b46692",
+                        "3facbb6c7b32e31b281f25e4b65a601e5f2270ac32f8529186c2cc7e32b64e3c",
                     ),
                     (
                         160,
-                        "40deac6fac81b63da6846c56f7d698cca48fbb649593993a95daf6458fdf9db7",
+                        "5138ba324f70c1e4c0bdb899773d319167d31f24ccc907e89c2f79e2f8458a9b",
                     ),
                 ],
             ),
@@ -565,15 +632,15 @@ mod tests {
                 [
                     (
                         60,
-                        "31dd332a8902d54f5e57c45593fa2ac5371f42f7e55ad3e27ca225c53d52b3d2",
+                        "9be5c1d8742b05cbeebcc9ec775da81405efcf68b1ac921cbdc28e628d605835",
                     ),
                     (
                         80,
-                        "9ff5ff263bc66dcb610051168eb07e1387a23d214e57771f1b808d2790ab855e",
+                        "1d98794a0ada86e9bd18d78ff53384ac8b626430fd1b129bd5484768c1061a58",
                     ),
                     (
                         160,
-                        "d3122f9e49df7bf6d8f07aa951200a57d5d16af06b964e87fde0888181819a7c",
+                        "45e674e2fc31df06f0e7cf00a9b0b9910c901b5b5c4d3894987fdeb649ee6509",
                     ),
                 ],
             ),

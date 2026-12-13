@@ -5,7 +5,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage: compare-reference.sh CONFIG STATUS_JSON [NATIVE_BINARY] [WIDTH ...]
 
-Compare raw output from ccstatusline-native with ccstatusline 2.2.30.
+Compare raw output from ccstatusline-native with ccstatusline 2.2.34.
 The reference is selected in this order: ccstatusline, bunx, npx.
 EOF
 }
@@ -57,11 +57,11 @@ run_reference() {
     && ccstatusline --version 2>/dev/null | grep -q '2\.2\.30'; then
     CCSTATUSLINE_WIDTH=$width ccstatusline --config "$reference_config"
   elif command -v bunx >/dev/null 2>&1; then
-    CCSTATUSLINE_WIDTH=$width bunx -y ccstatusline@2.2.30 --config "$reference_config"
+    CCSTATUSLINE_WIDTH=$width bunx -y ccstatusline@2.2.34 --config "$reference_config"
   elif command -v npx >/dev/null 2>&1; then
-    CCSTATUSLINE_WIDTH=$width npx --yes ccstatusline@2.2.30 --config "$reference_config"
+    CCSTATUSLINE_WIDTH=$width npx --yes ccstatusline@2.2.34 --config "$reference_config"
   else
-    echo "Install ccstatusline 2.2.30, bunx, or npx to run the oracle." >&2
+    echo "Install ccstatusline 2.2.34, bunx, or npx to run the oracle." >&2
     return 127
   fi
 }

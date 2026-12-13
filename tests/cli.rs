@@ -215,7 +215,7 @@ fn true_unknown_width_uses_native_reference_semantics() {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     assert_eq!(output.stdout.len(), 767);
-    // ccstatusline 2.2.30 with both width variables absent and PATH disabled,
+    // ccstatusline 2.2.30 and 2.2.34 with both width variables absent and PATH disabled,
     // which makes its ancestor, stty, tput, and Git probes unavailable.
     assert_eq!(
         format!("{:x}", Sha256::digest(&output.stdout)),
@@ -301,7 +301,7 @@ fn null_live_context_uses_transcript_without_runtime_fallback() {
     );
     assert_eq!(
         format!("{:x}", Sha256::digest(&output.stdout)),
-        "58caae96e138b15469aad1a7cc310bfeb7213731cf1e77933edd992bd601d5b1"
+        "a8d1abeec382ca2307fc13e6f64db49f3e88a68afb18eec22ddd65dcad79251f"
     );
 }
 
@@ -527,7 +527,7 @@ fn early_context_uses_pinned_environment_window_without_fallback() {
     assert!(rendered.contains("0/333k") && rendered.contains("(0%)"));
     assert_eq!(
         format!("{:x}", Sha256::digest(&output.stdout)),
-        "a201760d4d81a955e737b4b3faeda14c6027254bfc9a90be0598b8bd0230f248"
+        "c5af484d0b91d343624777a3a24a660a541f16849cf1daa3c554b6f118aad482"
     );
 }
 
@@ -825,4 +825,40 @@ fn check_config_json_contains_copyable_unsupported_paths() {
     assert_eq!(report["supported"], false);
     assert_eq!(report["issues"][0]["path"], "/lines/0/0/type");
     assert_eq!(report["issues"][0]["value"], "session-cost");
+}
+
+#[test]
+fn context_window_override_outranks_live_window_size() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("settings.json");
+    fs::write(&config, include_bytes!("fixtures/settings.json")).unwrap();
+    let reference = executable_script(temp.path(), "exit 97");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ccstatusline-native"))
+        .args(["--config", config.to_str().unwrap()])
+        .env("CCSTATUSLINE_NATIVE_FALLBACK", reference)
+        .env("CCSTATUSLINE_CONTEXT_WINDOW_SIZE", "500000")
+        .env("CCSTATUSLINE_WIDTH", "131")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(include_bytes!("fixtures/status.json"))
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let rendered = String::from_utf8_lossy(&output.stdout);
+    assert!(rendered.contains("30k/500k") && rendered.contains("(6%)"));
+    // ccstatusline 2.2.34 oracle output for the same input.
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&output.stdout)),
+        "6d6af136a5883a20b7ac659695607820591397a8d3ca70b59a53c9c2ddd4e48f"
+    );
 }

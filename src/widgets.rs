@@ -95,10 +95,13 @@ fn render_context_bar(
         ),
         (None, None) => None,
     };
-    let total = metrics
-        .window_size
-        .or_else(|| transcript_path.map(|_| crate::context::model_context_window_size(status)));
-    let (Some(used), Some(total)) = (used, total) else {
+    // ccstatusline 2.2.34 getContextConfig: the environment override, then the
+    // live window size, then the model identifier and fallback chain.
+    let total = crate::context::context_window_override()
+        .map_err(|error| RenderError::NeedsFallback(error.to_string()))?
+        .or(metrics.window_size)
+        .unwrap_or_else(|| crate::context::model_context_window_size(status));
+    let Some(used) = used else {
         return Ok(None);
     };
     if total <= 0.0 {
