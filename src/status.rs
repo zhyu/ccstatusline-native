@@ -222,6 +222,12 @@ impl StatusInput {
         }
     }
 
+    /// `context_window.used_percentage` exactly as Claude Code reported it,
+    /// without the token-derived fallback `context_window_metrics` applies.
+    pub fn reported_context_used_percentage(&self) -> Option<f64> {
+        nonnegative(self.root.get("context_window")?.get("used_percentage"))
+    }
+
     /// `cost.total_cost_usd` after ccstatusline's numeric-string coercion.
     pub fn total_cost_usd(&self) -> Option<f64> {
         coerced_number(self.root.get("cost")?.get("total_cost_usd")?)

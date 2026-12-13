@@ -165,6 +165,20 @@ label such as `(1M context)`, then `CCSTATUSLINE_CONTEXT_SIZE_FALLBACK`, then
 the 200k default. These documented startup and
 post-compaction states stay on the native path.
 
+The bar then deliberately departs from the reference, which always measures
+against that full window. Since Claude Code v2.1.336, `used_percentage` is
+`total_input_tokens` as a percentage of the auto-compact window (or of the
+full window when auto-compact is off), so whenever the payload has a positive
+`used_percentage` and `total_input_tokens` and no
+`CCSTATUSLINE_CONTEXT_WINDOW_SIZE` override is set, the bar shows the tokens
+against that auto-compact window, as in `363k/400k (91%)` instead of
+`363k/1.0M (36%)`. The payload carries no window size and reports the
+percentage as a whole number, so the window is recovered as the roundest size
+consistent with it (the full window first, then multiples of 100k, 50k, 10k,
+5k, 1k), capped at the full window. Claude Code compacts a little before the
+window (about 367k of 400k), so the bar reads about 92% when compaction runs.
+Early payloads without a percentage keep the reference's full-window view.
+
 ### Rich Git summary
 
 The checked-in rich-Git layout uses one Powerline segment rather than placing a
@@ -257,6 +271,13 @@ Generate a copy-and-paste-ready implementation request:
 ccstatusline-native --support-report
 ```
 
+The same report prints after the TUI (run `ccstatusline-native` from a
+terminal) saves a configuration native cannot render. Unsupported widgets
+that make ccstatusline call an external service (Anthropic's usage or account
+API, status.claude.com, or GitHub/GitLab) are flagged, so the choice to port,
+strip the network call, or drop them happens before the layout goes live; the
+fallback that renders such a layout meanwhile is for previewing only.
+
 The report identifies every unsupported value by JSON path, for example:
 
 ```text
@@ -265,7 +286,9 @@ Implement ccstatusline compatibility in ccstatusline-native.
 Reference: ccstatusline 2.2.34
 Config: /Users/me/.config/ccstatusline/settings.json
 Config SHA-256: 0123456789abcdef...
-- `/lines/0/2/type`: unsupported widget `fable-weekly-usage`; value = `"fable-weekly-usage"`
+Warning: 1 widget(s) below make ccstatusline call an external service while rendering. For each, choose: port it natively (from the status payload alone where possible), port it without the network call, or remove it.
+
+- `/lines/0/2/type`: unsupported widget `fable-weekly-usage`; ccstatusline calls Anthropic's usage API to render it; value = `"fable-weekly-usage"`
 
 Please add the smallest renderer/config capability, fixtures, and differential
 tests needed for these options.

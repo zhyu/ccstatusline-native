@@ -192,6 +192,16 @@ impl SupportReport {
             self.config_path.display(),
             self.config_sha256,
         );
+        let networked = self
+            .issues
+            .iter()
+            .filter(|issue| issue.message.contains("; ccstatusline calls "))
+            .count();
+        if networked > 0 {
+            output.push_str(&format!(
+                "\nWarning: {networked} widget(s) below make ccstatusline call an external service while rendering. For each, choose: port it natively (from the status payload alone where possible), port it without the network call, or remove it.\n\n"
+            ));
+        }
         for issue in &self.issues {
             output.push_str(&format!("- `{}`: {}", issue.path, issue.message));
             if let Some(value) = &issue.value {
@@ -251,6 +261,41 @@ pub fn load(path: &Path) -> Result<LoadedConfig, ConfigError> {
         raw,
         settings,
     })
+}
+
+/// The external service ccstatusline 2.2.34 contacts while rendering a widget
+/// type, for the save-time warning. Review this list on every pin bump:
+/// usage-prefetch.ts USAGE_WIDGET_TYPES (with WEEKLY_MODEL_USAGE_BUCKETS),
+/// claude-service-status.ts, fetchAccountEmail, and git-review-cache.ts.
+/// Only unsupported widgets are reported, so session-usage and weekly-usage,
+/// which native renders from the payload alone, never warn.
+pub fn external_service(kind: &str) -> Option<&'static str> {
+    match kind {
+        "block-forecast"
+        | "block-limit-timer"
+        | "block-timer"
+        | "reset-timer"
+        | "weekly-limit-timer"
+        | "weekly-reset-timer"
+        | "fable-weekly-limit-timer"
+        | "fable-weekly-usage"
+        | "weekly-opus-usage"
+        | "weekly-sonnet-usage"
+        | "extra-usage-utilization"
+        | "extra-usage-remaining"
+        | "extra-usage-used"
+        | "extra-usage-limit"
+        | "extra-usage-daily-budget"
+        | "extra-usage-today"
+        | "spend-limit-usage"
+        | "spend-limit-amount"
+        | "session-usage"
+        | "weekly-usage" => Some("Anthropic's usage API"),
+        "claude-account-email" => Some("Anthropic's account API"),
+        "claude-status" => Some("status.claude.com"),
+        "git-review" | "git-ci-status" => Some("GitHub or GitLab (gh/glab)"),
+        _ => None,
+    }
 }
 
 fn issue(
@@ -647,9 +692,16 @@ fn validate_widget(
         "weekly-usage",
     ];
     if !SUPPORTED.contains(&item.kind.as_str()) {
+        let message = match external_service(&item.kind) {
+            Some(service) => format!(
+                "unsupported widget `{}`; ccstatusline calls {service} to render it",
+                item.kind
+            ),
+            None => format!("unsupported widget `{}`", item.kind),
+        };
         issues.push(issue(
             format!("{base}/type"),
-            format!("unsupported widget `{}`", item.kind),
+            message,
             Some(Value::from(item.kind.clone())),
         ));
         return;
@@ -921,6 +973,28 @@ mod tests {
             raw: serde_json::from_slice(bytes).unwrap(),
             settings: serde_json::from_slice(bytes).unwrap(),
         }
+    }
+
+    #[test]
+    fn unsupported_networked_widgets_carry_a_warning() {
+        let bytes = br#"{"version":4,"lines":[[{"id":"a","type":"fable-weekly-usage"},{"id":"b","type":"git-sha"}]]}"#;
+        let report = support_report(&load_from_bytes(bytes, "networked.json"));
+        let message = |path: &str| {
+            report
+                .issues
+                .iter()
+                .find(|issue| issue.path == path)
+                .map(|issue| issue.message.clone())
+                .unwrap_or_else(|| panic!("{path} not reported: {:?}", report.issues))
+        };
+        assert!(message("/lines/0/0/type").ends_with("calls Anthropic's usage API to render it"));
+        assert_eq!(message("/lines/0/1/type"), "unsupported widget `git-sha`");
+        assert!(report.markdown().contains("Warning: 1 widget(s) below"));
+        assert_eq!(
+            external_service("weekly-usage"),
+            Some("Anthropic's usage API")
+        );
+        assert_eq!(external_service("claude-status"), Some("status.claude.com"));
     }
 
     #[test]

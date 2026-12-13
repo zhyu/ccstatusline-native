@@ -146,10 +146,21 @@ fn render_context_bar(
     };
     // ccstatusline 2.2.34 getContextConfig: the environment override, then the
     // live window size, then the model identifier and fallback chain.
-    let total = crate::context::context_window_override()
-        .map_err(|error| RenderError::NeedsFallback(error.to_string()))?
+    let window_override = crate::context::context_window_override()
+        .map_err(|error| RenderError::NeedsFallback(error.to_string()))?;
+    let full_window = window_override
         .or(metrics.window_size)
         .unwrap_or_else(|| crate::context::model_context_window_size(status));
+    // Deliberate divergence: measure against the auto-compact window Claude
+    // Code reports through used_percentage, unless the window is overridden.
+    let (used, total) = match window_override
+        .is_none()
+        .then(|| auto_compact_window(status, metrics.total_input_tokens, full_window))
+        .flatten()
+    {
+        Some((tokens, window)) => (Some(tokens), window),
+        None => (used, full_window),
+    };
     let Some(used) = used else {
         return Ok(None);
     };
@@ -379,6 +390,51 @@ fn render_cwd(item: &WidgetItem, status: &StatusInput) -> Result<Option<String>,
         cwd.to_string()
     };
     Ok(Some(labeled(item, "cwd: ", &path)))
+}
+
+/// The auto-compact window behind Claude Code's `used_percentage`, which
+/// since v2.1.336 is `total_input_tokens` as a percentage of that window (or
+/// of the full window when auto-compact is off). The payload carries no
+/// window size, and the percentage arrives as a whole number, so the window
+/// is recovered from it: with a whole percentage the true value lies in
+/// [p - 0.5, p + 1) whether Claude Code rounds or floors, and the window is
+/// the roundest size in the matching range, preferring the full window.
+/// Returns the token count and the window, or `None` when the payload gives
+/// nothing to derive from.
+fn auto_compact_window(
+    status: &StatusInput,
+    total_input_tokens: Option<f64>,
+    full_window: f64,
+) -> Option<(f64, f64)> {
+    let percentage = status
+        .reported_context_used_percentage()
+        .filter(|percentage| *percentage > 0.0)?;
+    let tokens = total_input_tokens.filter(|tokens| *tokens > 0.0)?;
+    if full_window <= 0.0 {
+        return None;
+    }
+    let estimate = tokens * 100.0 / percentage;
+    let window = if percentage.fract() != 0.0 {
+        estimate.round()
+    } else {
+        let low = tokens * 100.0 / (percentage + 1.0);
+        let high = tokens * 100.0 / (percentage - 0.5);
+        if (low..=high).contains(&full_window) {
+            full_window
+        } else {
+            [100_000.0, 50_000.0, 10_000.0, 5_000.0, 1_000.0]
+                .into_iter()
+                .find_map(|step: f64| {
+                    let first = (low / step).ceil() as i64;
+                    let last = (high / step).floor() as i64;
+                    (first..=last)
+                        .map(|multiple| multiple as f64 * step)
+                        .min_by(|a, b| (a - estimate).abs().total_cmp(&(b - estimate).abs()))
+                })
+                .unwrap_or_else(|| estimate.round())
+        }
+    };
+    Some((tokens, window.min(full_window)))
 }
 
 /// ccstatusline's fish-style path: home becomes `~`, every middle directory
@@ -673,6 +729,63 @@ mod tests {
             render_vim_mode(&vim, &emoji),
             Err(RenderError::NeedsFallback(_))
         ));
+    }
+
+    fn auto_window(tokens: f64, percentage: serde_json::Value, full: f64) -> Option<(f64, f64)> {
+        let payload = status(json!({ "context_window": { "used_percentage": percentage } }));
+        auto_compact_window(&payload, Some(tokens), full).map(|(_, window)| (tokens, window))
+    }
+
+    #[test]
+    fn auto_compact_window_is_recovered_from_a_whole_percentage() {
+        // Claude Code 2.1.346, opus 1M on auto: 33,644 tokens reported as 8%.
+        assert_eq!(
+            auto_window(33_644.0, json!(8), 1e6),
+            Some((33_644.0, 400_000.0))
+        );
+        assert_eq!(auto_window(363_000.0, json!(91), 1e6).unwrap().1, 400_000.0);
+        assert_eq!(auto_window(120_000.0, json!(24), 1e6).unwrap().1, 500_000.0);
+        assert_eq!(auto_window(60_000.0, json!(24), 1e6).unwrap().1, 250_000.0);
+        assert_eq!(
+            auto_window(33_644.0, json!(8.411), 1e6).unwrap().1,
+            400_000.0
+        );
+        // Auto-compact off, or Claude Code before v2.1.336: the full window.
+        assert_eq!(auto_window(33_644.0, json!(3), 1e6).unwrap().1, 1e6);
+        assert_eq!(
+            auto_window(50_000.0, json!(25), 200_000.0).unwrap().1,
+            200_000.0
+        );
+        // Never above the full window.
+        assert_eq!(
+            auto_window(190_000.0, json!(80), 200_000.0).unwrap().1,
+            200_000.0
+        );
+        assert_eq!(auto_window(33_644.0, json!(0), 1e6), None);
+        assert_eq!(auto_window(33_644.0, serde_json::Value::Null, 1e6), None);
+        let payload = status(json!({ "context_window": { "used_percentage": 8 } }));
+        assert_eq!(auto_compact_window(&payload, Some(0.0), 1e6), None);
+    }
+
+    #[test]
+    fn context_bar_measures_against_the_auto_compact_window() {
+        let payload = status(json!({
+            "context_window": {
+                "context_window_size": 1000000,
+                "total_input_tokens": 363000,
+                "used_percentage": 91,
+                "current_usage": {
+                    "input_tokens": 3000,
+                    "output_tokens": 500,
+                    "cache_creation_input_tokens": 10000,
+                    "cache_read_input_tokens": 350000
+                }
+            }
+        }));
+        let output = render_context_bar(&item("context-bar"), &payload)
+            .unwrap()
+            .unwrap();
+        assert_eq!(output, "Context: [███████████████░] 363k/400k (91%)");
     }
 
     #[test]

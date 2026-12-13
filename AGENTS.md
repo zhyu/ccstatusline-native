@@ -103,6 +103,18 @@ widgets whose data comes only from that API, such as `fable-weekly-usage`,
 and do not delegate to the reference merely to refresh usage data. Any
 other delegation of such a configuration runs the reference, which may fetch,
 so keep render-time `NeedsFallback` paths for these layouts rare.
+`context-bar` is the second deliberate divergence: with a positive payload
+`used_percentage` and `total_input_tokens` and no window override, it
+measures against the auto-compact window recovered from that percentage
+(see README) instead of the full window. Fixtures whose percentage implies the
+full window still match the oracle byte for byte.
+
+The native renderer is the production path; the reference fallback exists so
+a new TUI layout can be previewed before it is ported. The support report,
+also printed after the TUI saves an unsupported layout, flags widgets that
+make ccstatusline contact an external service (`config::external_service`);
+re-derive that list from the reference on every pin bump.
+
 Differential tests for them must run the reference with a scratch `HOME`,
 `CLAUDE_CONFIG_DIR`, and a failing `security` on `PATH`, so it can never use
 real credentials or write to the real `~/.cache/ccstatusline`.
