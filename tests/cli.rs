@@ -901,10 +901,11 @@ fn usage_widgets_without_rate_limits_render_natively_without_fallback() {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     let rendered = String::from_utf8_lossy(&output.stdout);
+    let usage_line = rendered.lines().nth(1).unwrap_or_default();
     assert_eq!(
-        rendered.lines().count(),
+        usage_line.matches("--%").count(),
         2,
-        "usage line should be empty: {rendered:?}"
+        "usage widgets should show placeholders: {rendered:?}"
     );
     assert!(rendered.contains("\u{21bb}\u{a0}0"));
 }

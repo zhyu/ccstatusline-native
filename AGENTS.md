@@ -98,7 +98,9 @@ The usage widgets are the one deliberate divergence from the pinned oracle,
 chosen by the maintainer: the native renderer never calls Anthropic's usage
 API or reads credentials, so it renders `session-usage` and `weekly-usage`
 from the payload's `rate_limits` only, even where the reference would fetch
-(missing bucket, or a session idle for more than three minutes). Do not add
+(missing bucket, or a session idle for more than three minutes). A missing
+bucket renders a placeholder of the same shape (empty bar, `--%`) unless
+`hide` lists `no-data`. Do not add
 widgets whose data comes only from that API, such as `fable-weekly-usage`,
 and do not delegate to the reference merely to refresh usage data. Any
 other delegation of such a configuration runs the reference, which may fetch,

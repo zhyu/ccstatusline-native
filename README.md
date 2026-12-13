@@ -135,7 +135,7 @@ These widgets are implemented:
 | `session-cost` | `cost.total_cost_usd` as `$0.00`, with `rawValue` behavior; a negative cost delegates |
 | `cache-hit-rate` | Turn scope from `context_window.current_usage`, or `metadata.cacheScopeSession: "true"` for cumulative transcript totals; `n/a` and `0.0%` states; `metadata.label` |
 | `compaction-counter` | The default `↻ N` count of main-chain compaction boundaries; `metadata.showTriggers` and `metadata.showReclaimed` only as `"false"` |
-| `session-usage`, `weekly-usage` | Payload-only usage percent (see below); `metadata.display` absent, `progress`, `progress-short`, `line`, `slider`, or `slider-only`; `metadata.cursor`, `metadata.invert`, and `metadata.label` |
+| `session-usage`, `weekly-usage` | Payload-only usage percent (see below); `metadata.display` absent, `progress`, `progress-short`, `line`, `slider`, or `slider-only`; `metadata.cursor`, `metadata.invert`, `metadata.label`, and a `metadata.hide` list of `no-data` |
 | `custom-command` | Only the intrinsic `commandPath: "ccstatusline-native --git-summary"`; `timeout` may be absent or `1000`, and `preserveColors` may be absent or `false` |
 
 `session-usage` and `weekly-usage` deliberately differ from the reference:
@@ -143,7 +143,11 @@ they read only the status payload's `rate_limits` (`five_hour` and
 `seven_day`) and never call Anthropic's usage API. ccstatusline also asks that
 API when the payload lacks the bucket, and refreshes from it once the
 session's last response is more than three minutes old. Natively a missing
-bucket renders nothing, an idle session keeps showing the payload's percent,
+bucket (a new session before its first response, or an account whose payload
+has no rate limits) keeps the widget's shape: its label, an empty bar in the
+chosen display and `--%`, or nothing when `metadata.hide` lists `no-data` (the
+TUI's "hide when usage data is unavailable"). An idle session keeps showing
+the payload's percent,
 and a missing `five_hour.resets_at` draws no time cursor where the reference
 would estimate one from transcript block metrics. `fable-weekly-usage` has no
 payload bucket and stays on the fallback path.

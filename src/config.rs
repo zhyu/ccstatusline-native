@@ -263,6 +263,15 @@ pub fn load(path: &Path) -> Result<LoadedConfig, ConfigError> {
     })
 }
 
+/// ccstatusline parseHideStates: comma-separated, trimmed, empty entries
+/// dropped. JavaScript's `trim` also strips U+FEFF, so the closure extends
+/// Rust's Unicode whitespace set.
+pub fn hide_states(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',')
+        .map(|state| state.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'))
+        .filter(|state| !state.is_empty())
+}
+
 /// The external service ccstatusline 2.2.34 contacts while rendering a widget
 /// type, for the save-time warning. Review this list on every pin bump:
 /// usage-prefetch.ts USAGE_WIDGET_TYPES (with WEEKLY_MODEL_USAGE_BUCKETS),
@@ -905,6 +914,9 @@ fn validate_widget(
                 ),
                 "cursor" | "invert" => is_flag(value),
                 "label" => true,
+                // Only "when usage data is unavailable"; session-usage's
+                // at-limit state needs usage data native does not have.
+                "hide" => hide_states(value).all(|state| state == "no-data"),
                 _ => false,
             })
         }
@@ -1007,6 +1019,20 @@ mod tests {
     }
 
     #[test]
+    fn usage_widgets_accept_the_no_data_hide_state() {
+        let bytes = br#"{"version":4,"lines":[[{"id":"a","type":"session-usage","metadata":{"hide":" no-data , "}},{"id":"b","type":"weekly-usage","metadata":{"hide":"no-data"}}]]}"#;
+        let report = support_report(&load_from_bytes(bytes, "hide.json"));
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|issue| issue.path.contains("/metadata/")),
+            "{:?}",
+            report.issues
+        );
+    }
+
+    #[test]
     fn usage_layout_variants_outside_the_implemented_surface_delegate() {
         let bytes = fs::read(format!(
             "{}/tests/fixtures/settings-v4-usage.json",
@@ -1014,7 +1040,7 @@ mod tests {
         ))
         .unwrap();
         let base: Value = serde_json::from_slice(&bytes).unwrap();
-        let cases: [(&str, &str, Value, &str); 6] = [
+        let cases: [(&str, &str, Value, &str); 7] = [
             (
                 "/lines/0/0",
                 "merge",
@@ -1038,6 +1064,12 @@ mod tests {
                 "hide",
                 Value::from("empty"),
                 "/lines/0/2/metadata/hide",
+            ),
+            (
+                "/lines/1/0/metadata",
+                "hide",
+                Value::from("no-data,at-limit"),
+                "/lines/1/0/metadata/hide",
             ),
             (
                 "/lines/2/0/metadata",

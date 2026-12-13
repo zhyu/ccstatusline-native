@@ -359,12 +359,24 @@ fn render_usage(
     now_ms: f64,
 ) -> Option<String> {
     let (used, resets_at) = status.rate_limit(kind.bucket());
-    let percent = used?.clamp(0.0, 100.0);
+    // Deliberate divergence: with no payload bucket (a new session before its
+    // first response, or an account without rate limits) the reference asks
+    // the usage API. Natively the widget keeps its shape with an empty bar and
+    // `--%`, unless the TUI's "hide when usage data is unavailable" is set.
+    if used.is_none() && hides_state(item, "no-data") {
+        return None;
+    }
     let inverted = item.metadata.get("invert").map(String::as_str) == Some("true");
-    let rendered = if inverted { 100.0 - percent } else { percent };
-    let percent_text = format!("{}%", javascript_to_fixed(rendered, 1));
+    let (rendered, percent_text) = match used {
+        Some(used) => {
+            let percent = used.clamp(0.0, 100.0);
+            let rendered = if inverted { 100.0 - percent } else { percent };
+            (rendered, format!("{}%", javascript_to_fixed(rendered, 1)))
+        }
+        None => (0.0, "--%".to_string()),
+    };
     let cursor = || {
-        if item.metadata.get("cursor").map(String::as_str) != Some("true") {
+        if used.is_none() || item.metadata.get("cursor").map(String::as_str) != Some("true") {
             return None;
         }
         let elapsed = usage_window_elapsed_percent(resets_at?, now_ms, kind.window_ms())?;
@@ -556,20 +568,17 @@ fn render_git_branch(item: &WidgetItem, status: &StatusInput, git: &mut GitResol
         Some(branch) => format!("⎇ {branch}"),
         // ccstatusline 2.2.30 returns null here when the hide list contains
         // "no-git", which drops the widget from the line entirely.
-        None if hides_no_git(item) => String::new(),
+        None if hides_state(item, "no-git") => String::new(),
         None => "⎇ no git".to_string(),
     }
 }
 
 /// Parse the widget's `metadata.hide` list like the reference's
-/// parseHideStates and test membership of `no-git`. JavaScript's `trim` also
-/// strips U+FEFF, so the closure extends Rust's Unicode whitespace set.
-fn hides_no_git(item: &WidgetItem) -> bool {
-    item.metadata.get("hide").is_some_and(|list| {
-        list.split(',')
-            .map(|state| state.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'))
-            .any(|state| state == "no-git")
-    })
+/// parseHideStates and test membership of `state`.
+fn hides_state(item: &WidgetItem, state: &str) -> bool {
+    item.metadata
+        .get("hide")
+        .is_some_and(|list| crate::config::hide_states(list).any(|entry| entry == state))
 }
 
 /// Render the one custom command deliberately implemented as a native
@@ -748,19 +757,48 @@ mod tests {
     }
 
     #[test]
-    fn usage_without_its_bucket_renders_nothing_rather_than_fetching() {
+    fn usage_without_its_bucket_keeps_its_shape_rather_than_fetching() {
         let mut weekly = item("weekly-usage");
         weekly.metadata.insert("display".into(), "slider".into());
+        weekly.metadata.insert("cursor".into(), "true".into());
+        weekly.metadata.insert("invert".into(), "true".into());
         let no_limits = status(json!({}));
         assert_eq!(
-            render_usage(&weekly, &no_limits, UsageKind::Weekly, 0.0),
+            render_usage(&weekly, &no_limits, UsageKind::Weekly, 0.0).as_deref(),
+            Some(
+                "Weekly: \u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591} --%"
+            )
+        );
+        let mut session = item("session-usage");
+        session.metadata.insert("display".into(), "line".into());
+        session.raw_value = Some(true);
+        assert_eq!(
+            render_usage(&session, &no_limits, UsageKind::Session, 0.0).as_deref(),
+            Some(format!("{} --%", "\u{2500}".repeat(16)).as_str())
+        );
+        session
+            .metadata
+            .insert("display".into(), "slider-only".into());
+        assert_eq!(
+            render_usage(&session, &no_limits, UsageKind::Session, 0.0).as_deref(),
+            Some("\u{2591}".repeat(10).as_str())
+        );
+        session.metadata.remove("display");
+        assert_eq!(
+            render_usage(&session, &no_limits, UsageKind::Session, 0.0).as_deref(),
+            Some("--%")
+        );
+        session.metadata.insert("hide".into(), " no-data ".into());
+        assert_eq!(
+            render_usage(&session, &no_limits, UsageKind::Session, 0.0),
             None
         );
+        weekly.metadata.insert("hide".into(), "no-data".into());
         let limits = status(json!({ "rate_limits": { "seven_day": { "used_percentage": 12 } } }));
         assert_eq!(
             render_usage(&weekly, &limits, UsageKind::Weekly, 0.0).as_deref(),
             Some(
-                "Weekly: \u{2593}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591} 12.0%"
+                "Weekly: \u{2593}\u{2593}\u{2593}\u{2593}\u{2593}\u{2593}\u{2593}\u{2593}\u{2593}\u{2591} 88.0%"
             )
         );
     }
